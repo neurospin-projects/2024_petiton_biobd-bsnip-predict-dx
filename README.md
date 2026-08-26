@@ -8,8 +8,8 @@ The paper for this code can be found as a preprint here: https://hal.science/hal
 ## Motivation
 Although model architecture is often thoroughly explored in ML and DL analyses of neuroimaging data, feature representations remain rarely analyzed. 
 Preliminary experiments revealed a considerable performance gap between classification performance using VBM ROI features (cat12 derived) vs. SBM ROI features (Freesurfer-extracted cortical thickness and surface area, with additional subcortical volumes), with VBM ROI yielding ROC-AUCs about 10% higher than SBM ROI. Additionally, these preliminary experiments showed that the inclusion of subcortical regions in the SBM ROI case (from 7 to 17 per hemisphere) improved classification performance (while still under-performing compared to VBM ROI features).
-Goto et al.'s 2022 review *Advantages of Using Both Voxel- and Surface-based Morphometry in Cortical Morphology Analysis: A Review of Various Applications.*[DOI:10.2463/mrms.rev.2021-0096](https://10.2463/mrms.rev.2021-0096) suggested that both SBM and VBM measures should be leveraged to study disorders in neuroimaging analyses.
-Our work thus explores how different feature representations of structural neuroanatomical measures, used with their corresponding model architectures, play a role in improving classification performance, potentially revealing different aspects of illness. 
+Goto et al.'s 2022 review *Advantages of Using Both Voxel- and Surface-based Morphometry in Cortical Morphology Analysis: A Review of Various Applications.*[DOI:10.2463/mrms.rev.2021-0096](https://pubmed.ncbi.nlm.nih.gov/35185061/) suggested that both SBM and VBM measures should be leveraged to study disorders in neuroimaging analyses, stating that "VBM and SBM can serve as complimentary methods for the detection of morphological changes in the cortex".
+In our work, we explore how different feature representations of structural neuroanatomical measures, paired with suitable model architectures, play a role in improving classification performance, potentially revealing different neuroanatomical specificities of illness in bipolar disorder. 
 
 ## CV scheme 
 In this work, we chose a Leave-One-Site-Out (LOSO) cross-validation scheme, to optimally quantify site-effects.  
@@ -36,7 +36,7 @@ We chose ensembles of five models following a previous study in which we benchma
 ## Combiner model 
 We proprose a new combiner model in the form of a linear regression using stacked training and testing set scores for BD vs HC classification.
 We find a significant improvement in performance metrics with 3 features, each corresponding to the scores of the best-performing models for each feature type (an elastic net for SBM ROI, an SVM-RBF for VBM ROI, and 5-DE TL for voxelwise VBM gray matter measures).  
-This reinforces the claims made by Goto et al., and suggests that different brain measures (SBM and VBM) at different granularities (ROI and voxelwise) can not only improve classification results, but also encode complementary synergistic information differentiating the brain structure of healthy controls and bipolar disorder patients.
+This reinforces the claims made by Goto et al., and suggests that different brain measures (SBM and VBM) at varying granularities (ROI and voxelwise) can not only improve classification results, but further encode complementary synergistic information differentiating the brain structure of healthy controls and bipolar disorder patients.
 
 
 

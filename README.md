@@ -1,9 +1,9 @@
 # 2024_petiton_biobd-bsnip-predict-dx
 Prediction of diagnosis (Bipolar Disorder (BD) vs Healthy Controls (HC)) using Anatomical MRI.  
-Comparison of voxel-based morphometry (VBM) and surface-based morphometry (SBM) features for classification, at varying granularities (ROI vs. voxel- or vertex-wise).
-We find VBM and SBM features to be synergistic, with a combiner model outperforming all other classifiers, yielding a classification ROC-AUC of over 75%.<br>
-The paper for this code can be found as a preprint here: https://hal.science/hal-05571683/. <br>
-
+Analysis of the role of feature representations and model choice in BD vs. HC classification. 
+Feature representations include voxel-based and surface-based morphometric measures at varying granularities: region-of-interest (ROI) vs. voxel- or vertex-wise. Different atlases were tested for ROI generation, to ensure reproducibility of our results.
+We find VBM and SBM features to be synergistic, with a combiner model outperforming all other classifiers, yielding a classification ROC-AUC of over 75%, while previous large multi-site studies typically report around 65% of ROC-AUC (Nunes et al., 2020).<br> 
+The paper for this code is available as a preprint here: https://hal.science/hal-05571683/. <br>
 
 ## Motivation
 Although model architecture is often thoroughly explored in ML and DL analyses of neuroimaging data, feature representations remain rarely analyzed. 

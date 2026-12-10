@@ -5,7 +5,11 @@ Feature representations include voxel-based and surface-based morphometric measu
 We find VBM and SBM features to be synergistic, with a combiner model outperforming all other classifiers, yielding a classification ROC-AUC of over 75%, while previous large multi-site studies typically report around 65% of ROC-AUC (Nunes et al. (2020), *Using structural MRI to identify bipolar disorders - 13 site machine learning study in 3020 individuals from the ENIGMA Bipolar Disorders Working Group*. [DOI:10.1038/s41380-018-0228-9](https://pmc.ncbi.nlm.nih.gov/articles/pmid/30171211/)).<br> 
 The paper for this code is available as a preprint here: https://hal.science/hal-05571683/. <br>
 
-![Visual Abstract](assets/visual_abstract.png)
+<p align="center">
+  <img src="assets/visual_abstract.png" alt="visual abstract" width="800">
+  <br>
+  <em>Visual abstract.</em>
+</p>
 
 ## Motivation
 Although model architecture is often thoroughly explored in ML and DL analyses of neuroimaging data, feature representations remain rarely analyzed. 

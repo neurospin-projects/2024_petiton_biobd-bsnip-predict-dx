@@ -31,7 +31,7 @@ ML tests include 5 models (2 linear, 3 non-linear):
 - support vector machines with radial basis function (RBF) kernels.  <br>
 
 DL tests include:
-- RI-DL: randomly initialized weights + CNN with a densenet121 backbone
+- RI-DL: randomly initialized weights + CNN with a densenet121 backbone for VBM voxel-wise data (3D brain volumes).
 - transfer learning (TL): same architecture as RI-DL, with weights initialized using a contrastive learning model, trained to bring individuals close in age closer in the latent space and individuals with distant ages further appart using a large (around 10k) cohort of healthy controls (see: Dufumier et al. (2021). *Contrastive Learning with Continuous Proxy Meta-Data for 3D MRI Classification*. [DOI:10.48550/arXiv.2106.08808](https://doi.org/10.48550/arXiv.2106.08808)).
 - 5-DE RI-DL: a deep ensemble (DE) of five randomly initialized models
 - 5-DE TL: a deep ensemble (DE) of five transfer learning models (all using the same pretrained weights described above) <br>
@@ -40,9 +40,9 @@ Using deep ensembles was suggested in Dufumier et al. (2024) *Exploring the pote
 We chose ensembles of five models following a previous study in which we benchmarked the ideal number of models needed in a deep ensemble in similar applications: Petiton et al. (2024) *How and why does deep ensemble coupled with transfer learning increase performance in bipolar disorder and schizophrenia classification?* (https://hal.science/hal-04631924)).
 
 ## Combiner model 
-We proprose a new combiner model in the form of a linear regression using stacked training and testing set scores for BD vs HC classification.
-We find a significant improvement in performance metrics with 3 features, each corresponding to the scores of the best-performing models for each feature type (an elastic net for SBM ROI, an SVM-RBF for VBM ROI, and 5-DE TL for voxelwise VBM gray matter measures).  
-This reinforces the claims made by Goto et al., and suggests that different brain measures (SBM and VBM) at varying granularities (ROI and voxelwise) can not only improve classification results, but further encode complementary synergistic information differentiating the brain structure of healthy controls and bipolar disorder patients.
+We proprose a new late-fusion combiner model in the form of a linear regression using stacked training and testing set scores for BD vs HC classification.
+We find a significant improvement in performance with the combiner model, compared to models trained on single feature representations.  
+This reinforces the claims made by Goto et al., and suggests that surface-based and volume-based brain measures (SBM and VBM) at varying granularities (ROI and voxelwise) can not only improve classification results, but further encode complementary synergistic information differentiating healthy and bipolar neuroanatomy.
 
 
 

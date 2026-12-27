@@ -6,8 +6,8 @@ import matplotlib.pyplot as plt
 import seaborn as sns
 
 ROOT="/neurospin/signatures/2024_petiton_biobd-bsnip-predict-dx/"
-PATH_DATA_TL = ROOT+"models/SBM_TL"
-PATH_DATA_RIDL = ROOT+"models/SBM_RIDL"
+PATH_DATA_TL = ROOT+"models/SBM_TL/test_pretraining_with_in_img_normalization/"
+PATH_DATA_RIDL = ROOT+"models/SBM_RIDL/"
 ML_RESULTS_PATH = ROOT+"results_classif/classifSBM/"
 # dict containing ratio of training set nbs of HC subjects / BD subjects for each LOSO CV site
 POSWEIGHT_DICT = {"Baltimore":1.175,
@@ -24,7 +24,7 @@ POSWEIGHT_DICT = {"Baltimore":1.175,
                     "geneve": 1.24
                     }
 # output
-PATH_DF_DL=ROOT+"reports/summary_results_sbm_vertexwise_RIDL_TL.pkl"
+PATH_DF_DL=ROOT+"reports/summary_results_sbm_vertexwise_RIDL_TL_with_in_img_normalization.pkl"
 PATH_DF_ML=ROOT+"reports/summary_results_sbm_vertexwise_ML.pkl"
 
 PATH_DICT_5DE_RIDL=ROOT+"reports/means_RIDL_5DE_ypred_train_and_test_N8.pkl"
@@ -72,7 +72,7 @@ def read_results(folder, run_nb, trainset_size, mode):
     mean_roc_auc, mean_bacc = [], []
     for site in get_predict_sites_list():
         name_file=f"model_epoch_300_encoder.pthresults_{mode}_ep200_dr0.2_bs128_wd5e-05_pw{POSWEIGHT_DICT[site]}_lr0.0001_site{site}_gamma0.85_no_val_results.pkl"
-        path = folder+"/"+name_file
+        path = folder+name_file
         data = read_pkl(path)
         assert mode == data["args"]["mode"],"mode mismatch"
 
@@ -133,7 +133,7 @@ def get_results_max_tr_set_size_RIDL_vs_TL_10runs():
 
         for run_nb in range(1,11):
             path_data = PATH_DATA_TL if mode=="TL" else PATH_DATA_RIDL
-            name_folder = path_data+f"/checkpoints_sbm_{mode}_whole_brain_N{8}_run{run_nb}"
+            name_folder = path_data+f"run{run_nb}N_{8}/"
             r, rocaucmean, baccmean = read_results(name_folder, run_nb, 8, mode)
             mean_over_runs_rocauc.append(rocaucmean)
             mean_over_runs_bacc.append(baccmean)
@@ -146,6 +146,7 @@ def get_results_max_tr_set_size_RIDL_vs_TL_10runs():
         print("Balanced-Accuracy: ",round(np.mean(mean_over_runs_bacc),4), " +- ",round(np.std(mean_over_runs_bacc),4))
 
     """
+    from models without within-image normalization (setting std=1 and mu=0 for each subject measures)
     Mean ROC-AUC and mean Balanced-Accuracy over 10 runs at maximum training set site for TRANSFER LEARNING -
     ROC-AUC: 0.6365  +-  0.0061
     Balanced-Accuracy: 0.5912  +-  0.011
@@ -153,6 +154,15 @@ def get_results_max_tr_set_size_RIDL_vs_TL_10runs():
     Mean ROC-AUC and mean Balanced-Accuracy over 10 runs at maximum training set site for RANDOMLY INITIALIZED (WEIGHTS) DL -
     ROC-AUC: 0.6308  +-  0.009
     Balanced-Accuracy: 0.5929  +-  0.0091
+
+    from models WITH within-image normalization (setting std=1 and mu=0 for each subject measures)
+    Mean ROC-AUC and mean Balanced-Accuracy over 10 runs at maximum training set site for TRANSFER LEARNING -
+    ROC-AUC:  0.6454  +-  0.0081
+    Balanced-Accuracy:  0.6026  +-  0.0092
+
+    Mean ROC-AUC and mean Balanced-Accuracy over 10 runs at maximum training set site for RANDOMLY INITIALIZED (WEIGHTS) DL -
+    ROC-AUC:  0.6189  +-  0.0086
+    Balanced-Accuracy:  0.5726  +-  0.009
     """
 
 def create_df_summary_of_results(save=False):
@@ -161,7 +171,7 @@ def create_df_summary_of_results(save=False):
     runs : 
     TL : 10 runs at all training set sizes (described as N0, N1, N2, N3, N4, N5, N6, N7, and N8 
             (N8 is maximum training set size, with about 700 subjects per training set))
-    RIDL : 10 runs at maximum training set size, and 1 run for each other training set size
+    RIDL : 10 runs at all training set sizes
     """
 
     all_results = []
@@ -170,137 +180,16 @@ def create_df_summary_of_results(save=False):
         path_data = PATH_DATA_TL if mode=="TL" else PATH_DATA_RIDL
         for trainset_size in range(0,9):
             print(f"for training set size idx {trainset_size} ...")
-            if trainset_size == 8:
-                for run_nb in range(1,11):
-                    name_folder = path_data+f"/checkpoints_sbm_{mode}_whole_brain_N{trainset_size}_run{run_nb}"
-                    results, _, _ = read_results(name_folder, run_nb, trainset_size, mode)
-                    all_results.extend(results)
-            else:  
-                if mode=="RIDL": # only one run for train set sizes other than maximum train set size for RIDL
-                    name_folder = path_data+f"/checkpoints_sbm_{mode}_whole_brain_N{trainset_size}_run1"
-                    results, _, _ = read_results(name_folder, 1, trainset_size, mode)
-                    all_results.extend(results)
-                else:
-                    for run_nb in range(1,11):
-                        name_folder = path_data+f"/checkpoints_sbm_{mode}_whole_brain_N{trainset_size}_run{run_nb}"
-                        results, _, _ = read_results(name_folder, run_nb, trainset_size, mode)
-                        all_results.extend(results)
+            for run_nb in range(1,11):
+                name_folder = path_data+f"run{run_nb}N_{trainset_size}/"
+                results, _, _ = read_results(name_folder, run_nb, trainset_size, mode)
+                all_results.extend(results)
+    
 
     df = pd.DataFrame(all_results)
     print(df.head())
     if save: save_pkl(df, PATH_DF_DL)
 
-def compute_mean_predictions_over_combinations(trainset_size=8, mode="TL", DE_grouping_size=5, save=False):
-    """
-    Compute mean predictions (train + test) over all combinations of runs.
-
-    params
-    ----------
-    trainset_size : int
-        training set size
-    mode : str
-        default "TL"
-        use either models using transfer learning or trained from randomly initialized weights (RIDL).
-    DE_grouping_size : int
-        Size of Deep Ensemble (DE) combinations to average over (default 5).
-
-    returns
-    -------
-    results_dict : dict
-        Dict where each key is a combination index (1 to 252) (there are 252 possible ways of arranging 10 into groups of 5),
-        and each value is a dict: {site: {"ypred_tr": arr, "ypred_te": arr}}
-    """
-    df = read_pkl(PATH_DF_DL)
-    filtered_df = df[
-        (df['mode'] == mode) & 
-        (df['trainset_size'] == trainset_size) & 
-        (df['site'] != 'all_sites_mean')
-    ].copy()
-    
-    print(f"Filtered DataFrame shape: {filtered_df.shape}")
-    print(f"Available sites: {filtered_df['site'].unique()}")
-    print(f"Available runs: {sorted(filtered_df['run_nb'].unique())}")
-    print(filtered_df)
-    assert len(filtered_df)==120 # 12 sites and 10 runs 
-
-    results_dict = {}
-
-    # Group results by (site, run_nb)
-    site_run_dict = {site: {} for site in get_predict_sites_list()}
-    site_shapes = {site: {"ypred_tr": None, "ypred_te": None} for site in get_predict_sites_list()}
-
-
-    for _, row in filtered_df.iterrows():
-        site = row["site"]
-        run = row["run_nb"]
-
-        # ### debug
-        # tr_shape = np.shape(row["ypred_tr"])
-        # te_shape = np.shape(row["ypred_te"])
-        
-        # if site_shapes[site]["ypred_tr"] is None:
-        #     site_shapes[site]["ypred_tr"] = tr_shape
-        #     site_shapes[site]["ypred_te"] = te_shape
-        #     print(f"Site {site}: Expected shapes - ypred_tr: {tr_shape}, ypred_te: {te_shape}")
-        # else:
-        #     expected_tr_shape = site_shapes[site]["ypred_tr"]
-        #     expected_te_shape = site_shapes[site]["ypred_te"]
-            
-        #     if tr_shape != expected_tr_shape:
-        #         print(f"Site {site}, Run {run} - ypred_tr shape mismatch! expected: {expected_tr_shape}, got: {tr_shape}")
-                
-        #     if te_shape != expected_te_shape:
-        #         print(f"Site {site}, Run {run} - ypred_te shape mismatch! expected: {expected_te_shape}, got: {te_shape}")
-        # ### end debug
-
-        site_run_dict[site][run] = {
-            "ypred_tr": row["ypred_tr"],
-            "ypred_te": row["ypred_te"],
-        }
-
-    # Enumerate all combinations of available runs
-    combs = list(itertools.combinations(list(range(1,11)), DE_grouping_size))
-    print(f"Total combinations: {len(combs)}")
-    assert len(combs)==252,f"there should be 252 combinations. {len(combs)} found instead."
-    
-    for idx, comb in enumerate(combs, 1):  # start index at 1
-        comb_dict = {}
-        for site, run_dict in site_run_dict.items():
-            print(site)
-            ypred_trs, ypred_tes = [], []
-            for element in comb:
-                print(np.shape(run_dict[element]["ypred_tr"])) 
-                ypred_trs.append(run_dict[element]["ypred_tr"])
-                ypred_tes.append(run_dict[element]["ypred_te"])
-            ypred_trs=np.array(ypred_trs)
-            ypred_tes=np.array(ypred_tes)
-
-            # Compute mean for current combination
-            mean_ypred_tr = np.mean(ypred_trs, axis=0)
-            mean_ypred_te = np.mean(ypred_tes, axis=0)
-
-            comb_dict[site] = {
-                "ypred_tr": mean_ypred_tr,
-                "ypred_te": mean_ypred_te,
-            }
-
-        results_dict[idx] = comb_dict
-
-    print(f"Successfully computed {len(results_dict)} combinations")
-    # print(f"Sites in first combination: {list(results_dict[1].keys()) if results_dict else 'None'}")
-    # print(results_dict.keys())
-    # print(results_dict[1].keys())
-
-    if trainset_size==8: path_dict = PATH_DICT_5DE_TL if mode=="TL" else PATH_DICT_5DE_RIDL
-    else: 
-        if mode=="TL": path_dict=ROOT+f"reports/means_TL_5DE_ypred_train_and_test_N{trainset_size}.pkl"
-        else: 
-            print("RIDL 5DE not supported for training set sizes other than maximum training set size. More runs would be required.")
-            quit()
-
-    if save: save_pkl(results_dict, path_dict)
-
-    return results_dict
 
 def compare_5DE_TL_and_RIDL():
     ridl = read_pkl(PATH_DICT_5DE_RIDL)
@@ -320,7 +209,8 @@ def compare_5DE_TL_and_RIDL():
         dict_y_true[site]={"y_true_tr":filtered_df_site_tr[0], "y_true_te":filtered_df_site_te[0]}
 
     roc_auc_ridl, roc_aucs_tl = {site:{} for site in list_sites}, {site:{} for site in list_sites}
-    
+    bacc_ridl, bacc_tl = {site:{} for site in list_sites}, {site:{} for site in list_sites}
+
     for combination_idx in range(1,253):
         for site in list_sites:
             y_pred_te_ridl = ridl[combination_idx][site]["ypred_te"]
@@ -328,13 +218,22 @@ def compare_5DE_TL_and_RIDL():
 
             roc_auc_te_ridl = roc_auc_score(dict_y_true[site]["y_true_te"], y_pred_te_ridl)
             roc_auc_te_tl = roc_auc_score(dict_y_true[site]["y_true_te"], y_pred_te_tl)
+
+            baccc_te_ridl = balanced_accuracy_score(dict_y_true[site]["y_true_te"], (y_pred_te_ridl >= 0.5).astype(int))
+            bacc_te_tl = balanced_accuracy_score(dict_y_true[site]["y_true_te"], (y_pred_te_tl >= 0.5).astype(int))
+
             roc_auc_ridl[site][combination_idx]=roc_auc_te_ridl
             roc_aucs_tl[site][combination_idx] = roc_auc_te_tl
+            bacc_ridl[site][combination_idx]=baccc_te_ridl
+            bacc_tl[site][combination_idx]=bacc_te_tl
 
     df_ridl = pd.DataFrame(roc_auc_ridl).T   # shape: sites × combinations
     df_tl   = pd.DataFrame(roc_aucs_tl).T  
     print(df_ridl)  
     print(df_tl)
+
+    df_ridlbacc = pd.DataFrame(bacc_ridl).T   # shape: sites × combinations
+    df_tlbacc  = pd.DataFrame(bacc_tl).T  
 
     def summarize(df):
         overall_mean = df.values.mean()
@@ -345,15 +244,26 @@ def compare_5DE_TL_and_RIDL():
     ridl_mean, ridl_std_sites, ridl_std_combs = summarize(df_ridl)
     tl_mean,   tl_std_sites,   tl_std_combs   = summarize(df_tl)
 
-    print(f"RIDL - mean: {ridl_mean:.3f}, std across sites: {ridl_std_sites:.3f}, std across combinations: {ridl_std_combs:.3f}")
+    ridl_mean_bacc, ridl_std_sites_bacc, ridl_std_combs_bacc = summarize(df_ridlbacc)
+    tl_mean_bacc,   tl_std_sites_bacc,   tl_std_combs_bacc   = summarize(df_tlbacc)
+
+    print(f"ROC-AUC\nRIDL - mean: {ridl_mean:.3f}, std across sites: {ridl_std_sites:.3f}, std across combinations: {ridl_std_combs:.3f}")
     print(f"TL   - mean: {tl_mean:.3f}, std across sites: {tl_std_sites:.3f}, std across combinations: {tl_std_combs:.3f}")
 
+    print(f"BALANCED ACCURACY\nRIDL - mean: {ridl_mean_bacc:.3f}, std across sites: {ridl_std_sites_bacc:.3f}, std across combinations: {ridl_std_combs_bacc:.3f}")
+    print(f"TL   - mean: {tl_mean_bacc:.3f}, std across sites: {tl_std_sites_bacc:.3f}, std across combinations: {tl_std_combs_bacc:.3f}")
+
     """
+    without within-subject normalization :
     RIDL - mean: 0.634, std across sites: 0.107, std across combinations: 0.005
     TL   - mean: 0.646, std across sites: 0.095, std across combinations: 0.002
+
+    WITH within-subject normalization :
+    RIDL - mean: 0.624, std across sites: 0.100, std across combinations: 0.003
+    TL   - mean: 0.651, std across sites: 0.082, std across combinations: 0.003
     """
 
-def learning_curve_RIDL_vs_DL():
+def learning_curve_algorithms_DLML():
     roc_aucs = {"TL":{},"RIDL":{},"EN":{},"L2LR":{},"MLP":{},"svm":{},"xgboost":{}}
     list_ML_classifiers = ["svm", "MLP", "EN", "L2LR", "xgboost"] 
     list_DL_classifiers = ["TL","RIDL"]
@@ -361,7 +271,7 @@ def learning_curve_RIDL_vs_DL():
     df_ML = read_pkl(PATH_DF_ML)
 
     for mode in list_DL_classifiers:
-        for trainset_size in range(1,9):
+        for trainset_size in range(0,9):
             filtered_dfDL = df_DL[
                 (df_DL['mode'] == mode) & 
                 (df_DL['trainset_size'] == trainset_size) & 
@@ -376,7 +286,7 @@ def learning_curve_RIDL_vs_DL():
             roc_aucs[mode][trainset_size]=filtered_dfDL["roc_auc_te"].mean()
 
     for classifier in list_ML_classifiers:
-        for trainset_size in range(1,9):
+        for trainset_size in range(0,9):
             filtered_dfML = df_ML[
                 (df_ML['classifier'] == classifier) & 
                 (df_ML['trainset_size'] == trainset_size) & 
@@ -390,7 +300,7 @@ def learning_curve_RIDL_vs_DL():
             roc_aucs[classifier][trainset_size]=filtered_dfML["roc_auc_te"].mean()
 
     print(roc_aucs)
-    x_vals = np.linspace(100, 700, 8)
+    x_vals = np.linspace(100, 700, 9)
     ideal_area = np.trapz(np.ones_like(x_vals), x_vals)  # max possible (y=1)
 
     # get area under curve of ROC AUC
@@ -417,31 +327,37 @@ def learning_curve_RIDL_vs_DL():
     
     """
     Comparing TL vs RIDL
-    One sample t-test where H0: no difference in ROC-AUC values for the two classifiers = 0.2386
+    One sample t-test where H0: no difference in ROC-AUC values for the two classifiers = 0.0147
 
     Comparing TL vs svm
-    One sample t-test where H0: no difference in ROC-AUC values for the two classifiers = 0.0003
+    One sample t-test where H0: no difference in ROC-AUC values for the two classifiers = 0.0048
 
     Comparing TL vs MLP
-    One sample t-test where H0: no difference in ROC-AUC values for the two classifiers = 0.0060
+    One sample t-test where H0: no difference in ROC-AUC values for the two classifiers = 0.0858
 
     Comparing TL vs EN
-    One sample t-test where H0: no difference in ROC-AUC values for the two classifiers = 0.0702
+    One sample t-test where H0: no difference in ROC-AUC values for the two classifiers = 0.1960
 
     Comparing TL vs L2LR
-    One sample t-test where H0: no difference in ROC-AUC values for the two classifiers = 0.0004
+    One sample t-test where H0: no difference in ROC-AUC values for the two classifiers = 0.0034
+
+    Comparing TL vs xgboost
+    One sample t-test where H0: no difference in ROC-AUC values for the two classifiers = 0.5022
 
     Comparing RIDL vs svm
-    One sample t-test where H0: no difference in ROC-AUC values for the two classifiers = 0.0004
+    One sample t-test where H0: no difference in ROC-AUC values for the two classifiers = 0.0002
 
     Comparing RIDL vs MLP
-    One sample t-test where H0: no difference in ROC-AUC values for the two classifiers = 0.0149
+    One sample t-test where H0: no difference in ROC-AUC values for the two classifiers = 0.0064
 
     Comparing RIDL vs EN
-    One sample t-test where H0: no difference in ROC-AUC values for the two classifiers = 0.0620
+    One sample t-test where H0: no difference in ROC-AUC values for the two classifiers = 0.0397
 
     Comparing RIDL vs L2LR
-    One sample t-test where H0: no difference in ROC-AUC values for the two classifiers = 0.0006
+    One sample t-test where H0: no difference in ROC-AUC values for the two classifiers = 0.0005
+
+    Comparing RIDL vs xgboost
+    One sample t-test where H0: no difference in ROC-AUC values for the two classifiers = 0.2598
 
     Comparing svm vs MLP
     One sample t-test where H0: no difference in ROC-AUC values for the two classifiers = 0.0179
@@ -452,14 +368,27 @@ def learning_curve_RIDL_vs_DL():
     Comparing svm vs L2LR
     One sample t-test where H0: no difference in ROC-AUC values for the two classifiers = 0.0653
 
+    Comparing svm vs xgboost
+    One sample t-test where H0: no difference in ROC-AUC values for the two classifiers = 0.0000
+
     Comparing MLP vs EN
     One sample t-test where H0: no difference in ROC-AUC values for the two classifiers = 0.5945
 
     Comparing MLP vs L2LR
     One sample t-test where H0: no difference in ROC-AUC values for the two classifiers = 0.0039
 
+    Comparing MLP vs xgboost
+    One sample t-test where H0: no difference in ROC-AUC values for the two classifiers = 0.0024
+
     Comparing EN vs L2LR
     One sample t-test where H0: no difference in ROC-AUC values for the two classifiers = 0.0093
+
+    Comparing EN vs xgboost
+    One sample t-test where H0: no difference in ROC-AUC values for the two classifiers = 0.0453
+
+    Comparing L2LR vs xgboost
+    One sample t-test where H0: no difference in ROC-AUC values for the two classifiers = 0.0000
+
     """
 
 
@@ -477,13 +406,13 @@ def learning_curve_RIDL_vs_DL():
     
     for classif in list_DL_classifiers: 
         # plot TL (blue) or RIDL (pink)
-        sns.lineplot(x_vals, list(roc_aucs[classif].values()), color=color_dict[classif],  linewidth=5, linestyle="dashed", label=f"{classif} (AUC={dict_auc[classif]:.2f})")
+        sns.lineplot(x=x_vals, y=list(roc_aucs[classif].values()), color=color_dict[classif],  linewidth=5, linestyle="dashed", label=f"{classif} (AUC={dict_auc[classif]:.2f})")
 
     for classif in list_ML_classifiers:
         if classif=="xgboost": classif_name = "Gradient Boosting" 
         elif classif=="svm": classif_name = "SVM-RBF" 
         else: classif_name = classif
-        sns.lineplot(x_vals, list(roc_aucs[classif].values()), color=color_dict[classif],  linewidth=5, linestyle="solid", \
+        sns.lineplot(x=x_vals, y=list(roc_aucs[classif].values()), color=color_dict[classif],  linewidth=5, linestyle="solid", \
                      label=f"{classif_name} (AUC={dict_auc[classif]:.2f})")
 
 
@@ -498,7 +427,7 @@ def learning_curve_RIDL_vs_DL():
 
 def get_results_ML(save=False):
     list_sites = get_predict_sites_list()
-    list_sizes = [75, 150, 200, 300, 400, 450, 500, 600,700]
+    list_sizes = [75, 150, 200, 300, 400, 450, 500, 600, 700]
     list_classifiers = ["svm", "MLP", "EN", "L2LR", "xgboost"]
     results = [] 
 
@@ -542,13 +471,26 @@ def get_results_ML(save=False):
             
 
 def main():
-    get_results_ML(save=True)
-    learning_curve_RIDL_vs_DL()
+    # === print mean ROC-AUC and balanced-accuracy at maximum train set size for TL and RIDL ===
+    # get_results_max_tr_set_size_RIDL_vs_TL_10runs() 
+
+    # === create df summarizing the ypred, ytrue for train and test, for RIDL and TL, roc auc and balanced accuracy, 
+    # === for each site, training set size, etc. ===
+    # create_df_summary_of_results(True)
+
+    # === from the df saved earlier in create_df_summary_of_results (when save=True), compute and save deep ensemble 
+    # === results across training set sizes for RIDL and TL 
+    # === (saved in /neurospin/signatures/2024_petiton_biobd-bsnip-predict-dx/reports/) ===
+    # for trainset_size in range(0,9):
+    #     compute_mean_predictions_over_combinations(mode="RIDL", save=True, trainset_size_idx=trainset_size)
+    #     compute_mean_predictions_over_combinations(mode="TL", save=True, trainset_size_idx=trainset_size)
+    
+    # === to compare the 5-DE results for RIDL or TL === 
+    # compare_5DE_TL_and_RIDL()
+
+    # get_results_ML(save=True)
+    learning_curve_algorithms_DLML()
     quit()
-    # get_results_max_tr_set_size_RIDL_vs_TL_10runs()
-    # create_df_summary_of_results(save=True)
-    # for trainset_size in range(1,8):
-        # compute_mean_predictions_over_combinations(mode="TL", save=True, trainset_size=trainset_size)
     # compare_5DE_TL_and_RIDL()
     
     def get_sbm_vertex_wise_ytrue_dict():

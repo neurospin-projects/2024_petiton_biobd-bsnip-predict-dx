@@ -128,6 +128,18 @@ def checkpoint(site, model, epoch, outdir, name=None, optimizer=None, scheduler=
     
     return outfile
 
+def cpu_workers():
+    cpu_count = os.cpu_count()
+    if cpu_count >= 16:
+        optimal_workers = min(12, cpu_count - 4)  
+    elif cpu_count >= 8:
+        optimal_workers = min(8, cpu_count - 2)   
+    elif cpu_count >= 4:
+        optimal_workers = min(4, cpu_count - 1)   
+    else:
+        optimal_workers = max(1, cpu_count - 1)
+    return optimal_workers
+
 def collate_fn(list_samples):
     """ 
     Adapted from https://github.com/Duplums/SMLvsDL.
@@ -171,17 +183,18 @@ def get_dataloader(site_, train=False, test=False, **args):
     testloader, trainloader = None, None
 
     if train:
+        
         dataset["train"] = BipolarDataset(site=site_, preproc="vbm", split="train", transforms=input_transforms, datasize_idx=args["datasize_idx"], N763=args["N763"])
         trainloader = DataLoader(
             dataset["train"], batch_size=args['batch_size'], sampler=RandomSampler(dataset["train"]),
-            collate_fn=collate_fn, num_workers= 3, pin_memory=True, drop_last=False)        
+            collate_fn=collate_fn, num_workers= cpu_workers(), pin_memory=True, persistent_workers=True, prefetch_factor=2, drop_last=False) # previously, num_workers=3
         print('...train dataset :', type(dataset['train']), np.shape(dataset['train']),"...")
 
     if test :
         dataset["test"] = BipolarDataset(site=site_,preproc="vbm", split="test",transforms=input_transforms, datasize_idx=args["datasize_idx"],N763=args["N763"])   
         testloader = DataLoader(
             dataset["test"], batch_size= args['batch_size'], 
-            collate_fn = collate_fn, num_workers= 3, pin_memory=True, drop_last=False)
+            collate_fn = collate_fn, num_workers= cpu_workers(), pin_memory=True, persistent_workers=True, prefetch_factor=2, drop_last=False) # previously, num_workers=3
         
         print('...test dataset :', type(dataset['test']), np.shape(dataset['test']),"...")
 
@@ -225,7 +238,7 @@ def train(model, optimizer, loss_fn, loader, epoch=None, device=None, verbose=Tr
 
     for batch_idx, batch in enumerate(loader):
         # print(f"Batch {batch_idx + 1} - inputs shape: {batch.inputs.shape}") # shape of input data
-        inputs = batch.inputs.to(device, non_blocking=True)
+        inputs = batch.inputs.to(device, non_blocking=True, memory_format=torch.channels_last_3d) # channels_last_3d for faster computation
 
         targets = [t.to(device) for t in (batch.outputs, batch.labels) if t is not None]
         targets = targets[0] if len(targets) == 1 else targets
@@ -320,7 +333,7 @@ def test(model, loss_fn, loader: DataLoader, **args):
 
             inputs = dataitem.inputs
             if isinstance(inputs, torch.Tensor):
-                inputs = inputs.to(args["device"])
+                inputs = inputs.to(args["device"], memory_format=torch.channels_last_3d) # memory_format=torch.channels_last_3d for faster computation
 
             # Collect targets from possible attributes outputs and labels
             targets_list = []
@@ -370,7 +383,9 @@ def initialize(**args):
     if args["net"]=="densenet": model = densenet121()
     if args["net"]=="alexnet": model = AlexNet3D_Dropout()
     assert model is not None,"no network type chosen"
-    loss = nn.BCEWithLogitsLoss(pos_weight=torch.tensor(1.584, dtype=torch.float32, device= args["device"])) 
+
+    loss = nn.BCEWithLogitsLoss(pos_weight=torch.tensor(1.584, dtype=torch.float32, device=args["device"]))
+
     
     optimizer = torch.optim.Adam(model.parameters(), lr= 1e-4, weight_decay=5e-5)
     scheduler = torch.optim.lr_scheduler.StepLR(optimizer, gamma= 0.8, step_size= 10)
@@ -437,11 +452,13 @@ def run(site, nb_epochs_per_saving=10, model_to_test_path = None, **args):
 
     model, loss_fn, optimizer, scheduler, checkpoint_dir = initialize(**args)
     nb_epochs = args["nb_epochs"]
+    model = model.to(memory_format=torch.channels_last_3d) # faster computation
+
 
     # Prevent conflicting modes
     assert not (model_to_test_path and args.get("transfer_path")), \
         "Cannot apply transfer learning when only testing (no training) a model that has already been trained."
-
+    
     # -----------------------------
     # Training mode
     # -----------------------------
@@ -514,6 +531,10 @@ def run(site, nb_epochs_per_saving=10, model_to_test_path = None, **args):
 
     y_pred, X, y_true, test_loss, test_metrics = test(model, loss_fn, loader.test, **args)
     print('Test set metrics:', test_metrics)
+
+    # memory cleanup after testing to speed up the execution (no memory reorganization if there's enough left after one run)
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
 
     results_test = {
         'y_pred': y_pred,
@@ -664,6 +685,12 @@ def main():
 
     print("All site results:\n", site_results)
 
+    """
+    # test this at some point
+
+
+
+    """
 
 if __name__ == '__main__':
     main()

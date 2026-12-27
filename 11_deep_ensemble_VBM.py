@@ -143,7 +143,9 @@ def print_deep_ensemble_results(model_="densenet", transfer_=False):
     assert not(transfer_ and model_=="alexnet"), "alexnet not trained in TL setting"
     str_tl= "TL" if transfer_ else "RIDL"
 
-    data = read_pkl(RESULTSFOLDER+""+str_tl+"/5DE_"+str_tl+"_all_combinations_ypred_"+model_+".pkl")
+    data = read_pkl(RESULTSFOLDER+""+str_tl+"/5DE_"+str_tl+"_all_combinations_ypred_"+model_+"_test.pkl")
+    print(data)
+    quit()
     df = pd.DataFrame.from_dict(data, orient='index')
     _, dict_ytrue = get_mean([1,2,3,4,5], transfer=transfer_, metric = "roc_auc", verbose=False, test = True, train=False, model =model_)
 
@@ -196,8 +198,8 @@ def main():
     # get_mean([1,2,3,4,5,6,7,8,9,10], transfer=False, metric = "roc_auc", verbose=True, test = True, train=False, model ="alexnet")
     # save_dict_5DE_all_combinations(model_="alexnet") # save the 252 combinations making up 5-DE RIDL models with alexnet 
 
-    # print_deep_ensemble_results(model_="densenet", transfer_=True) # print alexnet 5-DE RIDL results
-    save_dict_5DE_all_combinations(model_="densenet", transfer_=True, test_=False, train_=True)
+    print_deep_ensemble_results(model_="densenet", transfer_=True) # print alexnet 5-DE RIDL results
+    # save_dict_5DE_all_combinations(model_="densenet", transfer_=True, test_=False, train_=True)
 
     # to get the overall mean metrics over the 10 RIDL and 10 TL models
     # get_mean([1,2,3,4,5,6,7,8,9,10], transfer=True, metric = "roc_auc", verbose=True, test = True, train=False, model ="densenet")

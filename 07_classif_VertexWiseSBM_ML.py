@@ -6,7 +6,7 @@ from sklearn.metrics import roc_auc_score, balanced_accuracy_score
 import sys, os
 from tqdm import tqdm
 from deep_learning_sbm.data_transforms import create_initial_transforms
-sys.path.append('/neurospin/psy_sbox/temp_sara/')
+sys.path.append('/neurospin/signatures/temp_sara/')
 from pylearn_mulm.mulm.residualizer import Residualizer
 
 
@@ -123,10 +123,12 @@ def classif_vertexwise_SBM(classif="svm", datasize=700, save=False):
     
     print("training dataset approximate size :", datasize)
 
-    roc_auc_list, bacc_list = [],[]
+    roc_auc_list, bacc_list = [],[] 
     metrics_dict = dict()
+    list_sites = get_predict_sites_list()
+    # return ["Baltimore", "Boston", "Dallas", "Detroit", "Hartford", "mannheim", "creteil", "udine", "galway", "pittsburgh", "grenoble", "geneve"]
 
-    for site in tqdm(get_predict_sites_list(), desc=f"Processing sites ({classif})"): 
+    for site in tqdm(list_sites, desc=f"Processing sites ({classif})"): 
 
         # load images for current site and training dataset size
         dict_variables = load_images(site, data_arr, metadata, datasize)
@@ -159,18 +161,24 @@ def classif_vertexwise_SBM(classif="svm", datasize=700, save=False):
         # classifier.fit(tr_,np.random.permutation(y_train))
         y_pred = classifier.predict(X_test)
         y_pred_tr = classifier.predict(X_train)
-
+        
         # get classification scores for current classifier
         score_test = get_scores(classifier, X_test)  
-        score_train = get_scores(classifier, X_train)        
+        score_train = get_scores(classifier, X_train)  
         
         bacc = balanced_accuracy_score(y_test, y_pred)
         roc_auc = roc_auc_score(y_test, score_test)
         roc_auc_list.append(roc_auc)
         bacc_list.append(bacc)
 
-        metrics_dict[site] = {"roc_auc": roc_auc, "balanced-accuracy":bacc, "y_pred_te":y_pred, "y_pred_tr": y_pred_tr, "score_test":score_test,\
+        metrics_dict[site]={"roc_auc": roc_auc, "balanced-accuracy":bacc, "y_pred_te":y_pred, "y_pred_tr": y_pred_tr, "score_test":score_test,\
                               "score_train":score_train, "y_train":y_train, "y_test" :y_test, "participant_ids_tr":ids_tr, "participant_ids_te":ids_te}
+        
+        if hasattr(classifier, "predict_proba"):
+            y_proba = classifier.predict_proba(X_test)
+            y_proba_tr = classifier.predict_proba(X_train)
+            metrics_dict[site]["probas_test"]= y_proba[:, 1] #probas of class 1
+            metrics_dict[site]["probas_train"]= y_proba_tr[:, 1] #probas of class 1
 
         print(site, " roc auc : ", round(100*roc_auc,2),"  balanced accuracy :", round(100*bacc,2))
 
@@ -181,7 +189,7 @@ def classif_vertexwise_SBM(classif="svm", datasize=700, save=False):
 
     cpt =0
     print("classification model : ", classif)
-    for site_ in get_predict_sites_list():
+    for site_ in list_sites:
         print("site ",site_, " roc_auc ",np.round(100*roc_auc_list[cpt],3), " balanced accuracy :",np.round(100*bacc_list[cpt],3))
         cpt+=1
     
@@ -192,11 +200,12 @@ def classif_vertexwise_SBM(classif="svm", datasize=700, save=False):
 
 
 def main():    
-    for size in [75, 150, 200, 300, 400, 450, 500, 600]: #75, 150, 200, 300, 400
-        for classifier in ["svm"]:#"svm", "MLP", "EN", "L2LR"]:#, "xgboost"]:
-            print(classifier)
-            classif_vertexwise_SBM(classif=classifier, datasize=size, save=True)
-        
+    classif_vertexwise_SBM(classif="L2LR", datasize=700, save=True)
+    quit()
+    for size in [75, 150, 200, 300, 400, 450, 500, 600, 700]:
+        classif_vertexwise_SBM(classif="xgboost", datasize=size, save=True)
+    quit()
+
     # parser = argparse.ArgumentParser()
 
     # # choose the size of the training set (Nmax=800) for classification 

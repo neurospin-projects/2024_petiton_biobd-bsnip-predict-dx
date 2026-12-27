@@ -25,7 +25,7 @@ ROOT = "/neurospin/signatures/2024_petiton_biobd-bsnip-predict-dx/"
 DATA_DIR = ROOT+"data/processed/"
 PRETRAINED_ENCODER = ROOT + "models/SBM_TL/pretrained_model/model_epoch_300_encoder.pth" #1755723336/encoder.pth" #1754614034/encoder.pth" #model_epoch_110_
 METRICS = ["thickness", "curv", "sulc"]
-SPLITS_PATH = ROOT+"dict_splits_test_all_trainset_sizes_N763.pkl" #dict_splits_test.pkl"
+SPLITS_PATH = ROOT+"dict_splits_test_all_trainset_sizes_N763.pkl" 
 
 # outputs
 CHECKPOINT_DIR = ROOT+"checkpoints_finetuning_sbm"

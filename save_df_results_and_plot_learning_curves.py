@@ -22,6 +22,9 @@ PATH_ML_RESULTS_ROIWISE_SBM=RESULTS_CLASSIF+"classifSBM/"
 PATH_ML_RESULTS_ROIWISE_SBM_NOSUB=RESULTS_CLASSIF+"classifSBM/no_subcortical/"
 PATH_ML_RESULTS_ROIWISE_SBM_7SUB=RESULTS_CLASSIF+"classifSBM/with7subcorticalROI/"
 
+# output
+IMG_ROCAUC = ROOT+"images/learning_curve_VBM_vs_SBM_ROI_wise_roc_auc.png"
+
 
 def standard_error(data):
     return np.std(data, ddof=1) / np.sqrt(len(data))
@@ -238,100 +241,30 @@ def save_all_results_dataframe(save=False):
 
     return concatenated_df
 
-def get_list_mean_and_std(df, classifier, feature_type, atlas, metric="roc_auc", dataset="N763", verbose=False):
-    """
-    Compute mean and standard deviation of performance metric across LOSO-CV sites
-    for each training size, along with the area under the learning curve.
-
-    params
-    ----------
-    df : pandas.DataFrame
-        DataFrame containing classifier performance results for all feature types,
-        datasets, atlases, etc.
-    classifier : str
-        Classifier name ("EN", "svm", "L2LR", "MLP", "xgboost", "densenet", "densenet with transfer").
-    feature_type : str
-        Feature type used for classification ("vbm_voxelwise", "VBM_ROI","SBM_ROI", etc.).
-    atlas : str
-        Atlas used for ROI features. Use "NA" for voxelwise.
-    metric : str, default="roc_auc"
-        Metric to compute; either "roc_auc" or "balanced_accuracy".
-    dataset : str, default="N763"
-        Dataset name ("N763" or "N861").  
-        Note: SBM ROI is only available for N763.
-    verbose : bool, default=False
-        If True, print the mean values.
-
-    returns
-    -------
-    mean_list : list of float
-        Mean metric values across folds for each training size.
-    std_list : list of float
-        Standard deviation of metric values across folds for each training size.
-    auc : float
-        Area under the learning curve as a percentage of the ideal area.
-    """
-    
-    valid_features = [
-        "vbm_voxelwise", "VBM_ROI", "SBM_ROI", 
-        "SBM_ROI_no_subcortical", "SBM_ROI_7subROI",
-        "zscores_VBM_ROI", "zscores_SBM_ROI"
-    ]
-    valid_classifiers = [
-        "EN", "svm", "L2LR", "MLP", 
-        "xgboost", "densenet", "densenet with transfer"
-    ]
-    assert feature_type in valid_features, f"Invalid feature_type: {feature_type}"
-    assert classifier in valid_classifiers, f"Invalid classifier: {classifier}"
-    assert dataset in ["N763", "N861"], f"Invalid dataset: {dataset}"
-
-    trainingsizes = {
-        "N763": [75, 150, 200, 300, 400, 450, 500, 600, 700],
-        "N861": [100, 175, 250, 350, 400, 500, 600, 700, 800]
-    }
-    N_values = trainingsizes[dataset]
-
-    df_filtered = df[
-        (df["classifier"] == classifier) &
-        (df["feature_type"] == feature_type) &
-        (df["atlas"] == atlas) &
-        (df["dataset"] == dataset)
-    ]
-
-    # ===== Group and compute mean & std =====
-    grouped = df_filtered.groupby("train_size_category")[f"test_{metric}"]
-    mean_list = grouped.mean().tolist()
-    std_list = grouped.std().tolist()
-
-    if verbose:
-        print(f"Mean {metric} for {classifier} ({feature_type}, {atlas}, {dataset}): {mean_list}")
-
-    # ===== Compute learning curve AUC =====
-    actual_area = np.trapz(mean_list, N_values)
-    ideal_area = np.trapz(np.ones_like(N_values), N_values)  # max possible (y=1)
-    auc = (actual_area / ideal_area) * 100
-
-    return mean_list, std_list, auc
 
 
 
-def plot_line(means, N_values, color_dict, classifier, label_dict, diffauc, cpt, linestyle_="solid", alpha=1):
+
+def plot_line(means, N_values, color_dict, classifier, label_dict, diffauc, cpt, linestyle_="solid", alpha=1,feature="VBM_ROI", save=False):
     """
         plot line for one classifier for learning curve plot
     """
-    if cpt!=0 and cpt!=10 : 
-        sns.lineplot(x=N_values, y=means, linewidth=5,\
-                               label=label_dict[classifier]+" ($\Delta$ = "+str(round(diffauc,2))+")", \
-                                color= color_dict[classifier],linestyle=linestyle_, alpha=alpha) 
+    linewidth_=2 if save else 5
+    if cpt!=0 and cpt!=10 and "VBM" in feature and diffauc!=0: 
+        sns.lineplot(x=N_values, y=means, linewidth=linewidth_,\
+                               label=label_dict[classifier], color= color_dict[classifier],linestyle=linestyle_, alpha=alpha) 
+        
+        #+" ($\Delta$ = "+str(round(diffauc,2))+")", \ --> add to "label" if wanted
     elif cpt ==10:
-        sns.lineplot(x=N_values, y=means, linewidth=5, label=label_dict[classifier]+" (AUC = "+str(round(diffauc,2))+")", \
+        sns.lineplot(x=N_values, y=means, linewidth=linewidth_, label=label_dict[classifier], \
                      color= color_dict[classifier],linestyle=linestyle_, alpha=alpha)
+        # +" (AUC = "+str(round(diffauc,2))+")", \ --> add to "label" if wanted
     else : 
-        sns.lineplot(x=N_values, y=means, linewidth=5,  color= color_dict[classifier],linestyle=linestyle_,alpha=alpha)
+        sns.lineplot(x=N_values, y=means, linewidth=linewidth_,  color= color_dict[classifier],linestyle=linestyle_,alpha=alpha)
     
     
 
-def create_plot_learning_curves(feature="ROI", metric="roc_auc", SBM_atlas="Destrieux", dataset="N763"): 
+def create_plot_learning_curves(feature="ROI", metric="roc_auc", SBM_atlas="Destrieux", dataset="N763",save=True): 
     """
     feature (str): possible values: 
         - "ROI" creates a plot comparing learning curves where SBM (freesurfer) ROI and VBM (cat12) ROI are used as features
@@ -390,7 +323,7 @@ def create_plot_learning_curves(feature="ROI", metric="roc_auc", SBM_atlas="Dest
         list_network_names = ["L2LR","EN", "svm" ,"MLP","xgboost"] 
         features = ["SBM_ROI","VBM_ROI"]
         assert dataset=="N763", "you cannot compare VBM ROI and SBM ROI as features for classification with more subjects used for VBM compared to SBM"
-        atlases = [SBM_atlas, "Neuromorphometrics"]
+        atlases = [SBM_atlas,"Neuromorphometrics"]
 
     if feature =="ROI_VBM_vs_Nunes" : # comparison VBM ROI with all subcortical measures vs SBM with 7 subcortical measures and Desikan atlas (replicated Nunes)
         list_network_names = ["L2LR","EN", "svm" ,"MLP","xgboost"] 
@@ -431,7 +364,9 @@ def create_plot_learning_curves(feature="ROI", metric="roc_auc", SBM_atlas="Dest
 
     print(N_values)
 
-    fig, ax1 = plt.subplots()
+    # fig, ax1 = plt.subplots()
+    fig, ax1 = plt.subplots(figsize=(9, 6))
+    
     deep_palette = sns.color_palette("deep")
 
     color_dict={
@@ -455,7 +390,7 @@ def create_plot_learning_curves(feature="ROI", metric="roc_auc", SBM_atlas="Dest
     }
 
     dict_area_under_curve = {"L2LR":{},"EN":{}, "svm":{} ,"MLP":{},"xgboost":{},"densenet":{},"densenet with transfer":{}}
-    
+
     
     for classifier_ in list_network_names:
         cpt = 0
@@ -467,33 +402,43 @@ def create_plot_learning_curves(feature="ROI", metric="roc_auc", SBM_atlas="Dest
             means, stds, auc = get_list_mean_and_std(df, classifier_, plot_feature, atlases[cpt], metric, dataset=dataset)
             dict_area_under_curve[classifier_][plot_feature]=auc
             # print(plot_feature, " area under the curve ", auc, " classifier ",classifier_)
-            if cpt==0 or plot_feature=="vbm_voxelwise": diffauc = auc
-            else: 
-                diffauc = diffauc-auc
-                # print("difference in auc : ", round(diffauc,2))
+            if "VBM" in plot_feature or plot_feature=="vbm_voxelwise": diffauc = auc
+            else: diffauc = diffauc-auc
+            # print("difference in auc : ", round(diffauc,2))
 
             if plot_feature=="SBM_ROI" or plot_feature=="SBM_ROI_7subROI":
-                plot_line(means, N_values, color_dict, classifier_,label_dict, diffauc, cpt, linestyle_="dashed")
+                plot_line(means, N_values, color_dict, classifier_,label_dict, 0, cpt, linestyle_="dashed",feature=plot_feature,save=save)
             elif plot_feature=="VBM_ROI":
-                plot_line(means, N_values, color_dict, classifier_, label_dict, diffauc, cpt, linestyle_="solid")
+                _, _, auc_SBMROI = get_list_mean_and_std(df, classifier_, features[0], SBM_atlas, metric, dataset=dataset)
+                diffauc = auc - auc_SBMROI # VBM ROI- SBM ROI 
+                print("diffauc ",diffauc)
+                plot_line(means, N_values, color_dict, classifier_, label_dict, diffauc, cpt, linestyle_="solid",feature=plot_feature,save=save)
             elif plot_feature=="vbm_voxelwise": 
-                if classifier_ in ["densenet", "densenet with transfer"]: plot_line(means, N_values, color_dict, classifier_, label_dict, diffauc, 10, linestyle_="dashed")
-                else : plot_line(means, N_values, color_dict, classifier_, label_dict, diffauc, 10, linestyle_="solid")
+                if classifier_ in ["densenet", "densenet with transfer"]: 
+                    plot_line(means, N_values, color_dict, classifier_, label_dict, diffauc, 10, linestyle_="dashed",feature=plot_feature,save=save)
+                else : 
+                    plot_line(means, N_values, color_dict, classifier_, label_dict, diffauc, 10, linestyle_="solid",feature=plot_feature,save=save)
             # print(classifier_,"  ",plot_feature, " mean ",round(100*means[len(means)-1],3), "std ",round(100*stds[len(stds)-1],3))
             means = np.array(means)
             stds= np.array(stds)
             ax1 = plt.gca()
             cpt+=1
                
-    ax1.set_xlabel("training dataset size", fontsize=25)
-    if metric=="roc_auc": ax1.set_ylabel("Mean ROC-AUC over LOSO test sites", fontsize=25)
+    if save: ax1.set_xlabel("training set size", fontsize=14)
+    else: ax1.set_xlabel("training set size", fontsize=25)
+    if metric=="roc_auc": 
+        if save: ax1.set_ylabel("Mean ROC-AUC over LOSO test sites", fontsize=14)
+        else: ax1.set_ylabel("Mean ROC-AUC over LOSO test sites", fontsize=25)
+
     if metric=="balanced_accuracy": ax1.set_ylabel("Mean Balanced-Accuracy over LOSO test sites", fontsize=25)
 
-    legend1 = ax1.legend(loc="upper left", bbox_to_anchor=(0, 1), fontsize=20)
+    if save: legend1 = ax1.legend(loc="upper left", bbox_to_anchor=(0, 1), fontsize=10)
+    else: legend1 = ax1.legend(loc="upper left", bbox_to_anchor=(0, 1), fontsize=20)
     
     if feature =="ROI" or "ROI_VBM_vs_Nunes":
         # with or without SBM atlas name
-        ax1.set_title("VBM ROI vs SBM ROI classification performance", fontsize=30) 
+        if save: ax1.set_title("VBM ROI vs SBM ROI classification performance", fontsize=16) 
+        else: ax1.set_title("VBM ROI vs SBM ROI classification performance", fontsize=30) 
         # ax1.set_title("VBM ROI vs "+SBM_atlas+" SBM ROI classification performance", fontsize=30)
     elif feature == "SBM_ROI_subcortical" : 
         ax1.set_title(SBM_atlas+" SBM ROI classification with no subcortical measures, with 7 subcortical measures, and with 17 subcortical ROIs", fontsize=30)
@@ -505,10 +450,11 @@ def create_plot_learning_curves(feature="ROI", metric="roc_auc", SBM_atlas="Dest
         ax1.set_title("VBM voxel-wise classification performance", fontsize=30)
 
     if feature !="voxel": 
+        linewidth_legend=2 if save else 4
         line = Line2D([0], [0], color='grey', linestyle='dashed')
-        line.set_linewidth(4) # choose width of grey line in legend
+        line.set_linewidth(linewidth_legend) # choose width of grey line in legend
         line_gray = Line2D([0], [0], color='grey', label='Regular Gray Line')
-        line_gray.set_linewidth(4)
+        line_gray.set_linewidth(linewidth_legend)
 
     if feature=="ROI" or feature == "ROI_VBM_vs_Nunes":
         str_VBM = ", AUC : L2LR ("+str(round(dict_area_under_curve['L2LR']["VBM_ROI"],2))+"), EN ("+str(round(dict_area_under_curve['EN']["VBM_ROI"],2))+\
@@ -524,15 +470,21 @@ def create_plot_learning_curves(feature="ROI", metric="roc_auc", SBM_atlas="Dest
                         "), GB ("+ str(round(dict_area_under_curve['xgboost'][sbmROI],2))+")"
         print("\n",str_SBM)
         print("mean SBM ",sbmROI," auc across all classifiers :" , round(np.mean([v[sbmROI] for v in dict_area_under_curve.values() if sbmROI in v]),1),"\n")
-        legend2 = ax1.legend([line_gray, line],  ['VBM'+str_VBM,'SBM'+str_SBM],loc="upper left", bbox_to_anchor=(0, 0.11), fontsize=20)
+        # legend2 = ax1.legend([line_gray, line],  ['VBM'+str_VBM,'SBM'+str_SBM],loc="upper left", bbox_to_anchor=(0.11, 0.11), fontsize=23)
+        if save: ax1.legend([line_gray, line],  ['VBM','SBM'],loc="upper left", bbox_to_anchor=(0, 0.15), fontsize=13)
+        else : ax1.legend([line_gray, line],  ['VBM','SBM'],loc="upper left", bbox_to_anchor=(0, 0.15), fontsize=23)
 
     ax1.add_artist(legend1)
     ax1.grid(True)
-    plt.xticks(fontsize=22)
-    plt.yticks(fontsize=22)
-    plt.show()
+
+    if metric == "roc_auc" and save:
+        plt.savefig(IMG_ROCAUC, dpi=300, bbox_inches='tight')
+    else : 
+        plt.xticks(fontsize=22)
+        plt.yticks(fontsize=22)
+        plt.show()
    
-def get_ttest_result(df_metrics_one, df_metrics_two, metric): 
+def get_ttest_result(df_metrics_one, df_metrics_two, metric, first=None, second=None): 
     """
     Aim : perform t-test on the difference of the values of df slices df_metrics_one minus the values of df_metrics_two
             H0 : difference is equal to zero
@@ -543,17 +495,24 @@ def get_ttest_result(df_metrics_one, df_metrics_two, metric):
     metric: (str) "roc_auc" or "balanced_accuracy"
     """
     result = df_metrics_one.values - df_metrics_two.values
-
-    print("first mean ", metric, " ", round(100*np.mean(df_metrics_one.values),2)," std ", round(100*np.std(df_metrics_one.values),2), \
-        "\nsecond mean ",metric, " ", round(100*np.mean(df_metrics_two.values),2), " std ", round(100*np.std(df_metrics_two.values),2))
-    print("first - second mean "+metric+" values over LOSO folds: \n",np.round(result,2))
-    print("\nfirst - second mean "+metric+" values over LOSO folds: \n",np.round(100*np.mean(result),2))
+    if first is None and second is None: 
+        print("first mean ", metric, " ", round(100*np.mean(df_metrics_one.values),2)," std ", round(100*np.std(df_metrics_one.values),2), \
+            "\nsecond mean ",metric, " ", round(100*np.mean(df_metrics_two.values),2), " std ", round(100*np.std(df_metrics_two.values),2))
+        print(f"first- second {metric} values over LOSO folds: \n{np.round(result,2)}")
+        print(f"first - second {metric} mean values over LOSO folds: \n{np.round(100*np.mean(result),2)}")
+    else: 
+        print(f"\n{first} mean {metric} {round(100*np.mean(df_metrics_one.values),2)}, std {round(100*np.std(df_metrics_one.values),2)}, \
+            \n{second} mean  {metric} {round(100*np.mean(df_metrics_two.values),2)} std {round(100*np.std(df_metrics_two.values),2)}")
+        # print(first , "   ",df_metrics_one.values)
+        # print(second,"   ",df_metrics_two.values)
+        print(f"{first} - {second} {metric} values over LOSO folds: \n{np.round(result,2)}")
+        print(f"{first} - {second} {metric} mean values over LOSO folds: \n{np.round(100*np.mean(result),2)}")
 
     t_statistic, p_value = ttest_1samp(list(result), 0)
 
     # Print the results
     print("T-statistic:", round(t_statistic,3))
-    print("P-value:", p_value)
+    print("P-value:", round(p_value,3),"\n")
 
 def ttest_ROI_vbmVSfreesurfer(metric="roc_auc",features_to_compare="SBM_atlases", SBM_atlas="Destrieux"):
     assert features_to_compare in ["ROI","ROIvs7sub", "SBM_atlases", "SBM_atlases_no_subcortical", \
@@ -561,7 +520,6 @@ def ttest_ROI_vbmVSfreesurfer(metric="roc_auc",features_to_compare="SBM_atlases"
     df = read_pkl(RESULTS_CLASSIF+'all_classification_results_dataframe.pkl' )
 
     vbm_df = df[(df['train_size_category'] == 700) & (df['feature_type'] == "VBM_ROI") & (df['atlas'] == "Neuromorphometrics") & (df['dataset'] == "N763")]
-    vbm_df861 = df[(df['train_size_category'] == 800) & (df['feature_type'] == "VBM_ROI") & (df['atlas'] == "Neuromorphometrics") & (df['dataset'] == "N861")]
 
     sbm_df = df[(df['train_size_category'] == 700) & (df['feature_type'] == "SBM_ROI") & (df['atlas'] == SBM_atlas) & (df['dataset'] == "N763")]
     sbm_df_basic = df[(df['train_size_category'] == 700) & (df['dataset'] == "N763")]
@@ -570,7 +528,7 @@ def ttest_ROI_vbmVSfreesurfer(metric="roc_auc",features_to_compare="SBM_atlases"
     for classifier in ["L2LR","EN", "svm" ,"MLP","xgboost"] :
         print(classifier)
         if features_to_compare=="ROI":
-            get_ttest_result(vbm_df[vbm_df["classifier"]==classifier]["test_"+metric], sbm_df[sbm_df["classifier"]==classifier]["test_"+metric], metric)
+            get_ttest_result(vbm_df[vbm_df["classifier"]==classifier]["test_"+metric], sbm_df[sbm_df["classifier"]==classifier]["test_"+metric], metric, first="vbm", second="sbm")
         if features_to_compare=="ROIvs7sub":
             get_ttest_result(vbm_df[vbm_df["classifier"]==classifier]["test_"+metric], sbm_df_Nunes_replication[sbm_df_Nunes_replication["classifier"]==classifier]["test_"+metric], metric)
         if features_to_compare=="SBM_atlases":
@@ -589,15 +547,22 @@ def ttest_ROI_vbmVSfreesurfer(metric="roc_auc",features_to_compare="SBM_atlases"
 
 
 
+
 def main():
+    save_dict_means_over_classifiers_VBMvsSBM_ROI()
+    quit()
     """
     # save the dataframe containing the roc auc and balanced accuracy 
     # metrics for all classification experiments
     save_all_results_dataframe(save=True)
-    create_plot_learning_curves(feature="ROI", metric="roc_auc", SBM_atlas="Destrieux",dataset="N763")
     """
 
-    ttest_ROI_vbmVSfreesurfer(metric="roc_auc",features_to_compare="ROI", SBM_atlas="Destrieux")
+    
+    create_plot_learning_curves(feature="ROI", metric="roc_auc", SBM_atlas="Destrieux",dataset="N763")
+    quit()
+
+    # ttest_ROI_vbmVSfreesurfer(metric="balanced_accuracy",features_to_compare="ROI", SBM_atlas="Destrieux")
+    quit()
 
     """
     create_plot_learning_curves(feature="ROI", metric="roc_auc", SBM_atlas="Desikan",dataset="N763")

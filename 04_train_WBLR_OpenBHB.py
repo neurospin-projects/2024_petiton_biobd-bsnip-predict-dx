@@ -1,6 +1,21 @@
+"""
+Trains the normative models (warped Bayesian linear regression, PCNtoolkit) of each ROI
+measure as a function of age and sex (B-spline basis on age), on OpenBHB healthy controls
+(3985 train, 666 test), after residualizing the ROI measures on site. One model per feature set:
+VBM ROI (Neuromorphometrics), SBM ROI (Destrieux, Desikan) and SBM subcortical ROIs.
+Optional (not in the paper): VBM ROI models trained on the BIOBD-BSNIP healthy controls of each
+LOSO-CV training fold, alone or concatenated with OpenBHB (train_models_with_BIOBDBSNIP_HC).
+
+Paper:     Methods (normative modeling); Results ("Normative modeling preprocessing")
+Inputs:    OpenBHB ROI .npy files and participants/split files,
+           concatenated_aseg_all_openBHBsites.csv (data_preparation/get_openbhb_sbm_subcortical.py)
+Outputs:   NormativeModeling/OpenBHB_data/ (response, covariate and B-spline files),
+           NormativeModeling/models/<model name>/ (trained models)
+Run after: data_preparation/get_openbhb_sbm_subcortical.py
+"""
+
 import numpy as np 
-import pandas as pd, pickle, sys, os
-from classif_VBMROI import remove_zeros
+import pandas as pd, sys, os
 from utils import create_folder_if_not_exists, get_LOSO_CV_splits_N763, get_LOSO_CV_splits_N861, get_participants, get_predict_sites_list
 from PCNtoolkit.pcntoolkit.util.utils import create_bspline_basis
 from PCNtoolkit.pcntoolkit.normative import estimate
@@ -25,7 +40,6 @@ def get_roi_labels(preproc="VBM", atlas_SBM="Desikan"):
         atlas_SBM : (str) either "Desikan" or "Destrieux" (VBM is always Neuromorphometrics atlas)
     """
     assert preproc in ["VBM","SBM"],"preproc has to be VBM or SBM"
-    # dict_ = {"TMP temporal pole":"PT planum temporalePo", "TTG transverse temporal gyrus": "PT planum temporaleTraGy"}
     assert atlas_SBM in ["Desikan","Destrieux"],"atlas_SBM has to be Desikan or Destrieux"
     if preproc =="VBM" :
         labels = NEUROMORPHOMETRICS_LABELS
@@ -95,10 +109,6 @@ def save_dataframe_npy_by_subject_and_ROI(directory= OPENBHB_DIRECTORY, save = T
     list_participant_id = [] # shape : (<nb of participant>)
     list_values = [] # shape : (<nb of participant>, <nb of roi>)
 
-    # qc = "/neurospin/hc/openBHB/qc.tsv"
-    # df_qc = pd.read_csv(qc, delimiter='\t')
-    # print(df_qc)
-
     if SBM : 
         list_values_CT, list_values_area = [], []
 
@@ -108,7 +118,6 @@ def save_dataframe_npy_by_subject_and_ROI(directory= OPENBHB_DIRECTORY, save = T
         list_participant_id.append(participant_id)
         npy_data = np.load(os.path.join(directory, npy_file))
         npy_data = list(npy_data.squeeze())
-        # print(np.shape(npy_data))
 
         if SBM : # we add cortical thickness values to the list first for freesurfer ROI
             index_CT = channels.index("average_thickness_mm")
@@ -162,36 +171,24 @@ def save_dataframe_npy_by_subject_and_ROI(directory= OPENBHB_DIRECTORY, save = T
     return df
 
 def get_info_OpenBHB(df_participants_,df_train_,df_test_):
-    participants_train_df = pd.merge(df_participants_, df_train_, on='participant_id')
-    print("Min and Max ages training dataset : " , np.min(participants_train_df["age"]), "  ",np.max(participants_train_df["age"]))
-    print(participants_train_df)
+    """prints descriptive statistics (N, age, % female, sites) of the OpenBHB train and test splits"""
+    splits = {"Train": pd.merge(df_participants_, df_train_, on='participant_id'),
+              "Test": pd.merge(df_participants_, df_test_, on='participant_id')}
+    print("Total N = ", sum(len(df) for df in splits.values()))
+    for name, df in splits.items():
+        print(f"{name} N = {len(df)}, age min {df['age'].min()}, max {df['age'].max()}, "
+              f"mean {np.round(df['age'].mean(),2)}, std {np.round(df['age'].std(),2)}, "
+              f"female {round(100*(df['sex']=='female').mean(),2)} %")
+        print(f"{name} sites ({df['site'].nunique()}):", np.unique(df["site"].values))
+    print("same sites in train and test:", set(splits["Train"]["site"]) == set(splits["Test"]["site"]))
+
     # import seaborn as sns
     # import matplotlib.pyplot as plt
-    # sns.histplot(participants_train_df["age"], bins=30, kde=True)
+    # sns.histplot(splits["Train"]["age"], bins=30, kde=True)
     # plt.title('Age Distribution OpenBHB NM training set N=3985')
     # plt.xlabel('Age')
     # plt.ylabel('Frequency')
     # plt.show()
-
-    participants_test_df = pd.merge(df_participants_, df_test_, on='participant_id')
-    nbtotal = len(participants_train_df)+len(participants_test_df)
-    print("Total N = ",nbtotal)
-    # nb subjects train, test
-    nbtrain , nbtest = len(participants_train_df), len(participants_test_df)
-    print("Train N = ",nbtrain, ", Test N = ",nbtest)
-    # mean and std of age for train, test
-    print("Train age mean ", np.round(participants_train_df["age"].mean(),2),", age std ",np.round(participants_train_df["age"].std(),2))
-    print("Test age mean ", np.round(participants_test_df["age"].mean(),2),", age std ",np.round(participants_test_df["age"].std(),2))
-    # % of female subjects train, test
-    print("Train set Female N = ",round(100*(len(participants_train_df[participants_train_df["sex"]=="female"])/nbtrain),2), "%")
-    print("Test set Female N = ",round(100*(len(participants_test_df[participants_test_df["sex"]=="female"])/nbtest),2), "%")
-    # % nb of unique sites
-    train_sites, test_sites = participants_train_df["site"].values, participants_test_df["site"].values
-    print(set(list(train_sites))==set(list(test_sites)))
-    print("Train sites :", np.unique(train_sites))
-    print("N =",len(np.unique(train_sites)))
-    print("Test sites :", np.unique(test_sites))
-    print("N =",len(np.unique(test_sites)))
 
 def get_resp_cov_fromBIOBDBSNIP(VBM=False, SBM=False, atlas_SBM="Destrieux", site="Baltimore"):
     """
@@ -278,7 +275,6 @@ def save_responses_and_covariates_ROI_OpenBHB(VBM = False, SBM=False, SBM_subcor
         VBM / SBM / SBM_subcortical: (bool) whether to use VBM or SBM - preprocessed data, or SBM_subcortical, 
                                         which refers to subcortical ROI from Freesurfer (aseg) instead of CT and SA measures (SBM=True)
         atlas_SBM : (str) either "Desikan" or "Destrieux" (VBM is always Neuromorphometrics atlas)
-        addsitespredictBD : (bool) whether to include BIOBD/BSNIP sites
         
         site : (str) (site or fold for LOSO-CV); only given a value if training the WBLR on HC from each classification training set fold, or from HC
                 from each training set fold concatenated with OpenBHB subjects (which are all HC since OpenBHB is composed of healthy 'brains' only) 
@@ -320,9 +316,6 @@ def save_responses_and_covariates_ROI_OpenBHB(VBM = False, SBM=False, SBM_subcor
     df_train = pd.read_csv(file_path_train, delimiter='\t')
 
     print("df_participants ",np.shape(df_participants))
-    # print(df_participants)
-    # print(df_train)
-    # print(df_test)
    
     # 3) create dataframes of participant_id, sex, age, and site with participants data for train and test
     participants_train_df = pd.merge(df_participants, df_train, on='participant_id')
@@ -351,12 +344,10 @@ def save_responses_and_covariates_ROI_OpenBHB(VBM = False, SBM=False, SBM_subcor
     brain_data = pd.read_csv(allbrain)
 
     if SBM_subcortical: brain_data=brain_data[subcortical_roinames_BIOBDBSNIP]
-    # print(brain_data)
     
     # 5) create 2 dataframes for test and train containing the brain data for participants of either split
     brain_data_te = pd.merge(brain_data, df_test[['participant_id']], on='participant_id', how='inner')
     if not SBM_subcortical: brain_data_te.drop('Unnamed: 0', axis=1, inplace=True)
-    # print(brain_data_te)
 
     brain_data_tr = pd.merge(brain_data, df_train[['participant_id']], on='participant_id', how='inner')
     if not SBM_subcortical: brain_data_tr.drop('Unnamed: 0', axis=1, inplace=True)
@@ -428,13 +419,6 @@ def save_responses_and_covariates_ROI_OpenBHB(VBM = False, SBM=False, SBM_subcor
     tr_data_covariates = brain_data_with_cov_tr[["age","sex"]]
     te_data_covariates = brain_data_with_cov_te[["age","sex"]]
     
-    # 6) change sex value to binary
-    print("tr_data_covariates",np.shape(tr_data_covariates)) #(3985, 2)
-    print("te_data_covariates",np.shape(te_data_covariates)) #(666, 2)
-
-    print("tr_data_covariates",np.shape(tr_data_covariates)) #(3985, 2)
-    print("te_data_covariates",np.shape(te_data_covariates)) #(666, 2)    
-
     assert np.shape(te_data_features)[0]==np.shape(te_data_covariates)[0], \
         "Not as many subjects in features dataframe than covariates dataframe for testing split"   
     assert np.shape(tr_data_features)[0]==np.shape(tr_data_covariates)[0], \
@@ -451,8 +435,6 @@ def save_responses_and_covariates_ROI_OpenBHB(VBM = False, SBM=False, SBM_subcor
 
     X_train = tr_data_covariates
     X_test = te_data_covariates
-    # print(tr_data_covariates["age"].iloc[0])
-    # print(type(tr_data_covariates["age"].iloc[0]))
 
     create_folder_if_not_exists(os.path.join(os.getcwd(),"NormativeModeling/OpenBHB_data"))
     path = os.path.join(os.getcwd(),"NormativeModeling/OpenBHB_data/")
@@ -467,9 +449,7 @@ def save_responses_and_covariates_ROI_OpenBHB(VBM = False, SBM=False, SBM_subcor
 
     # 6) save to txt files 
     X_train.to_csv(path   + 'cov_tr'+preproc+str_sub+str_BIOBDBSNIP+'.txt', sep = '\t', header=False, index=False)
-    #cov_tr_nosite.txt
     y_train.to_csv(path + 'resp_tr'+preproc+str_sub+str_BIOBDBSNIP+'.txt', sep = '\t', header=False, index=False)
-    #resp_teoct24_cat12vbm_residualized.txt resp_troct24_cat12vbm_residualized.txt
     X_test.to_csv(path + 'cov_te'+preproc+str_sub+str_BIOBDBSNIP+'.txt', sep = '\t', header=False, index=False)
     y_test.to_csv(path + 'resp_te'+preproc+str_sub+str_BIOBDBSNIP+'.txt', sep = '\t', header=False, index=False)
 
@@ -478,7 +458,6 @@ def create_bspline_basis_openBHB(VBM=False, SBM=False, SBM_subcortical=False, at
         VBM / SBM / SBM_subcortical: (bool) whether to use VBM or SBM - preprocessed data, or SBM_subcortical, 
                                         which refers to subcortical ROI from Freesurfer (aseg) instead of CT and SA measures (SBM=True)
         atlas_SBM : (str) either "Desikan" or "Destrieux" (VBM is always Neuromorphometrics atlas)
-        addsitespredictBD : (bool) whether to include BIOBD/BSNIP sites
     """
 
     if SBM_subcortical: SBM=True
@@ -512,7 +491,6 @@ def create_bspline_basis_openBHB(VBM=False, SBM=False, SBM_subcortical=False, at
     X_tr = np.concatenate((X_tr, np.ones((X_tr.shape[0],1))), axis=1)
     X_te = np.concatenate((X_te, np.ones((X_te.shape[0],1))), axis=1)
 
-    # prendre l age min et max d'ici pour quand site=True
     age_min = round(min(list(df_participants["age"].unique())),1)
     age_max = round(max(list(df_participants["age"].unique())),1)
     print("min and max age :", age_min, age_max) #5.9 88.0
@@ -578,11 +556,7 @@ def train_normative_model(estimate_ = False, VBM = False, SBM = False, SBM_subco
     else : str_sub = ""
 
     modelname = model_type+preproc+str_BIOBDBSNIP
-    if SBM_subcortical: modelname = model_type+"_SBM_"+str_sub
-    if model_type =="gpr": modelname=modelname+"_"+model_type+"_withwarping"
-
-    # _defaultoptim when optimizer is the default one for chosen model
-    # otherwise, optimizer is powell
+    if SBM_subcortical: modelname = model_type+"_SBM"+str_sub # blr_SBM_subcortical
 
     # configure the covariates to use. 
     cov_file_tr = os.path.join(data_dir, "cov_bspline_tr"+preproc+str_sub+str_BIOBDBSNIP+".txt") 
@@ -602,7 +576,6 @@ def train_normative_model(estimate_ = False, VBM = False, SBM = False, SBM_subco
     respte = np.loadtxt(resp_file_te,dtype=float)
     print("responses :",np.shape(resptr), np.shape(respte), type(resptr), type(respte))
     print(resp_file_tr)
-    quit()
 
     create_folder_if_not_exists(os.path.join(os.getcwd(),"NormativeModeling/models"))
     create_folder_if_not_exists(os.path.join(os.getcwd(),"NormativeModeling/models/"+modelname))
@@ -610,7 +583,8 @@ def train_normative_model(estimate_ = False, VBM = False, SBM = False, SBM_subco
     print(path_model)    
     
     if estimate_ : 
-        os.chdir(path_model)
+        starting_dir = os.getcwd()
+        os.chdir(path_model) # PCNtoolkit saves the model in the current folder
         estimate(cov_file_tr,
                     resp_file_tr,
                     testresp=resp_file_te,
@@ -620,69 +594,39 @@ def train_normative_model(estimate_ = False, VBM = False, SBM = False, SBM_subco
                     savemodel=True,
                     saveoutput=True,
                     standardize=False, warp = "WarpSinArcsinh")
-        os.chdir("/neurospin/signatures/2024_petiton_biobd-bsnip-predict-dx/scripts/")
+        os.chdir(starting_dir)
     
    
-"""
-    STEP 1 : create response and covariates files for training of normative model on VBM or SBM ROI
-            save_responses_and_covariates_ROI_OpenBHB()
-            make sure 'site' variable is None to only select OpenBHB subjects to generate resp and cov files
+def train_models_OpenBHB():
+    """normative models trained on OpenBHB only (the ones used in the paper), one per feature set"""
+    feature_sets = [dict(VBM=True), dict(SBM=True, atlas_SBM="Destrieux"), dict(SBM=True, atlas_SBM="Desikan"),
+                    dict(SBM_subcortical=True)]
+    for fs in feature_sets:
+        # 1) table of OpenBHB ROI values (the subcortical table comes from data_preparation/get_openbhb_sbm_subcortical.py)
+        if not fs.get("SBM_subcortical"): save_dataframe_npy_by_subject_and_ROI(**fs)
+        # 2) response and covariate files, and B-spline basis of age
+        save_responses_and_covariates_ROI_OpenBHB(**fs)
+        create_bspline_basis_openBHB(**fs)
+        # 3) training
+        train_normative_model(estimate_=True, model_type="blr", **fs)
 
-    STEP 2 : create bspline basis for train and test covariates
-            create_bspline_basis_openBHB(VBM=False, SBM=False, SBM_subcortical=False, atlas_SBM="Desikan",site=None, concatenateOpenBHBBIOBDBSNIP=False)
-            keep concatenateOpenBHBBIOBDBSNIP=False and site=None when training and testing the normative model on all OpenBHB (no subjects from BIOBD/BSNIP)
-            atlas_SBM will only be taken into account if SBM is True. Choose SBM = True or VBM = True depending on the type of ROI used for your NM.
-            SBM cortical (area and cortical surface derived from Freesurfer) are treated separately from SBM subcortical measures.
-
-    STEP 3 : train normative model from covariates' bsplines and response variables. 
-                set estimate_ to True to estimate the model.
-                SBM, VBM, and SBM_subcortical variables are used the same way as in previous functions. 
-
-
-    Supplementary experiments (on VBM ROI only, since VBM ROI classification outperforms SBM ROI classification, we chose
-        to implement these experiments only for VBM ROI)
-        to train on concatenated OpenBHB + BIOBD/BSNIP on the HC of the training set for each fold (for Baltimore site here): 
-        1) save_responses_and_covariates_ROI_OpenBHB(VBM=True, concatenateOpenBHBBIOBDBSNIP=True, site="Baltimore")
-        2) create_bspline_basis_openBHB(VBM=True, site="Baltimore", concatenateOpenBHBBIOBDBSNIP=True)
-        3) train_normative_model(estimate_ = True, VBM = True, model_type="blr", site="Baltimore", concatenateOpenBHBBIOBDBSNIP=True)
-
-        to train on BIOBD/BSNIP on the HC of the training set for each fold :
-        1) save_responses_and_covariates_ROI_OpenBHB(VBM=True, concatenateOpenBHBBIOBDBSNIP=False, site="Baltimore")
-        2) create_bspline_basis_openBHB(VBM=True, site="Baltimore", concatenateOpenBHBBIOBDBSNIP=False)
-        3) train_normative_model(estimate_ = True, VBM = True, model_type="blr", site="Baltimore", concatenateOpenBHBBIOBDBSNIP=False)
-"""
+def train_models_with_BIOBDBSNIP_HC(concatenateOpenBHBBIOBDBSNIP=True):
+    """
+    not in the paper: VBM ROI normative models trained, for each LOSO-CV fold, on the BIOBD-BSNIP HC of the
+    training set, concatenated with OpenBHB (concatenateOpenBHBBIOBDBSNIP=True) or alone (False)
+    """
+    for site in get_predict_sites_list():
+        save_responses_and_covariates_ROI_OpenBHB(VBM=True, site=site, concatenateOpenBHBBIOBDBSNIP=concatenateOpenBHBBIOBDBSNIP)
+        create_bspline_basis_openBHB(VBM=True, site=site, concatenateOpenBHBBIOBDBSNIP=concatenateOpenBHBBIOBDBSNIP)
+        train_normative_model(estimate_=True, VBM=True, model_type="blr", site=site, concatenateOpenBHBBIOBDBSNIP=concatenateOpenBHBBIOBDBSNIP)
 
 def main():
-    save_responses_and_covariates_ROI_OpenBHB(VBM=True, concatenateOpenBHBBIOBDBSNIP=False, site="galway")
-    train_normative_model(estimate_ = True, VBM = True, SBM = False, SBM_subcortical=False,\
-                    atlas_SBM="Desikan",  model_type="blr", site="galway", concatenateOpenBHBBIOBDBSNIP=False)
+    train_models_OpenBHB()
 
-    quit()
-
-    for site in get_predict_sites_list():
-        train_normative_model(estimate_ = True, VBM = True, SBM = False, SBM_subcortical=False,\
-                            atlas_SBM="Desikan",  model_type="blr", site=site, concatenateOpenBHBBIOBDBSNIP=True)
-    for site in get_predict_sites_list():
-        save_responses_and_covariates_ROI_OpenBHB(VBM = True, SBM=False, SBM_subcortical=False, atlas_SBM="Destrieux", site=site, concatenateOpenBHBBIOBDBSNIP=True)
-        create_bspline_basis_openBHB(VBM=True, SBM=False, SBM_subcortical=False, atlas_SBM="Desikan",site=site, concatenateOpenBHBBIOBDBSNIP=False)
-    # get_resp_cov_fromBIOBDBSNIP(VBM=False, SBM=True, SBM_atlas="Destrieux", site="Baltimore")
-    # save_responses_and_covariates_ROI_OpenBHB(VBM = False, SBM=False, SBM_subcortical=True, atlas_SBM="Desikan")
-    create_bspline_basis_openBHB(VBM=False, SBM=True, SBM_subcortical=True, atlas_SBM="Desikan")
-    train_normative_model(estimate_ = True, VBM = False, SBM = True, SBM_subcortical=True,\
-                           atlas_SBM="Desikan",  model_type="blr")
-    # train_normative_model(estimate_ = True, predict_ = False, VBM = True, SBM = False, SBM_subcortical=False,  model_type="blr")
-    # train_normative_model(estimate_ = True, predict_ = False, VBM = False, SBM = True, SBM_subcortical=False,\
-    #                         atlas_SBM="Desikan",  model_type="blr")
-    train_normative_model(estimate_ = True, predict_ = False, VBM = False, SBM = True, SBM_subcortical=False,\
-                            atlas_SBM="Destrieux",  model_type="blr")
-    # save_dataframe_npy_by_subject_and_ROI(SBM=True, verbose=True, atlas_SBM="Destrieux")
-    # save_responses_and_covariates_ROI_OpenBHB(SBM=True, atlas_SBM="Destrieux")
-    # save_responses_and_covariates_ROI_OpenBHB(VBM=True)
-    # create_bspline_basis_openBHB(VBM=True, SBM=False, SBM_subcortical=False)
-    # create_bspline_basis_openBHB(VBM=False, SBM=True, SBM_subcortical=False, atlas_SBM="Desikan")
-    # create_bspline_basis_openBHB(VBM=False, SBM=True, SBM_subcortical=False, atlas_SBM="Destrieux")
+    run_models_with_BIOBDBSNIP_HC = False # set to True to also train the models with BIOBD-BSNIP HC (not in the paper)
+    if run_models_with_BIOBDBSNIP_HC:
+        train_models_with_BIOBDBSNIP_HC(concatenateOpenBHBBIOBDBSNIP=True)
+        train_models_with_BIOBDBSNIP_HC(concatenateOpenBHBBIOBDBSNIP=False)
 
 if __name__ == '__main__':
     main()
-
-

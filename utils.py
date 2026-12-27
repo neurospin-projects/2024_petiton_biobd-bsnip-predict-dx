@@ -1,6 +1,6 @@
 import os , pandas as pd, numpy as np, json, gc, sys
 from sklearn import svm
-import pickle, shap
+import pickle
 from sklearn.neural_network import MLPClassifier
 from sklearn.model_selection import GridSearchCV
 import sklearn.linear_model as lm
@@ -26,25 +26,30 @@ def get_LOSO_CV_splits_N861():
         splits = pickle.load(f)
     return splits
 
+def learning_auc(y, x):
+    ideal_area = np.trapz(np.ones_like(x), x)  # area under perfect =1
+    auc   = np.trapz(y, x)
+    return round((auc / ideal_area) * 100, 2)
+
 def get_classifier(classif):
     
     if classif =="svm" :
         classifier= GridSearchCV(estimator = svm.SVC(class_weight='balanced',probability=True), param_grid={'kernel': ['rbf'], 'gamma' : ["scale"],'C': [ 0.1,  1. , 10. ]},\
-                                cv=5, n_jobs=1)
+                                cv=5, n_jobs=-1)
     if classif =="EN":
         classifier = GridSearchCV(estimator=lm.SGDClassifier(loss='log_loss', penalty='elasticnet',class_weight='balanced',random_state=42),
                                                     param_grid={'alpha': 10. ** np.arange(-1, 2),
                                                                 'l1_ratio': [.1, .5, .9]},
-                                                                cv=3, n_jobs=1)
+                                                                cv=3, n_jobs=-1)
     if classif=="L2LR" : 
         classifier = lm.LogisticRegression(C=10.0, class_weight='balanced', fit_intercept=False)
 
     if classif == "xgboost":
-        classifier = GridSearchCV(estimator=XGBClassifier(random_state=0, n_jobs=1),
+        classifier = GridSearchCV(estimator=XGBClassifier(random_state=0, n_jobs=-1),
                                 param_grid={"n_estimators": [10, 50, 100],
                                             "learning_rate":[0.05, 0.1],
                                             "max_depth":[3, 6],
-                                            "subsample":[0.8]}, cv=3, n_jobs=1)
+                                            "subsample":[0.8]}, cv=3)
     if classif =="MLP":
         mlp_param_grid = {"hidden_layer_sizes":
                     [(100, ), (50, ), (25, ), (10, ), (5, ),          # 1 hidden layer
@@ -52,7 +57,7 @@ def get_classifier(classif):
                     (100, 50, 25, ), (50, 25, 10, ), (25, 10, 5, )], # 3 hidden layers
                     "activation": ["relu"], "solver": ["sgd"], 'alpha': [0.0001]}
         
-        classifier = GridSearchCV(estimator = MLPClassifier(random_state=1), param_grid=mlp_param_grid, cv=3, n_jobs=1)
+        classifier = GridSearchCV(estimator = MLPClassifier(random_state=1), param_grid=mlp_param_grid, cv=3, n_jobs=-1)
     return classifier
 
 
@@ -74,23 +79,31 @@ def get_scores(classifier, X_test):
     return score_test
 
 def get_scores_pipeline(pipeline, X_test_res, X_train_res=None):
-    try:
-        score_test = pipeline.predict_proba(X_test_res)[:, 1]
-        if X_train_res: score_train = pipeline.predict_proba(X_train_res)[:, 1]
-    except AttributeError:
-        score_test = score_train = None
-        try:
-            score_test = pipeline.predict_log_proba(X_test_res)[:, 1]
-            if X_train_res : score_train = pipeline.predict_log_proba(X_train_res)[:, 1]
-        except AttributeError:
-            try:
-                score_test = pipeline.decision_function(X_test_res)
-                if X_train_res: score_train = pipeline.decision_function(X_train_res)
-            except AttributeError:
-                raise RuntimeError("Classifier does not implement a supported scoring method.")
+    score_train = None
 
-    if X_train_res : return score_test, score_train
-    else : return score_test
+    if hasattr(pipeline, "decision_function"):
+        score_test = pipeline.decision_function(X_test_res)
+        if X_train_res is not None:
+            score_train = pipeline.decision_function(X_train_res)
+
+    elif hasattr(pipeline, "predict_proba"):
+        score_test = pipeline.predict_proba(X_test_res)[:, 1]
+        if X_train_res is not None:
+            score_train = pipeline.predict_proba(X_train_res)[:, 1]
+
+    elif hasattr(pipeline, "predict_log_proba"):
+        score_test = pipeline.predict_log_proba(X_test_res)[:, 1]
+        if X_train_res is not None:
+            score_train = pipeline.predict_log_proba(X_train_res)[:, 1]
+
+    else:
+        print("No scoring method available for this classifier")
+        score_test = None
+
+    if X_train_res is not None:
+        return score_test, score_train
+    else:
+        return score_test
 
 def has_nan(arr):
     # if there are nan values in the array

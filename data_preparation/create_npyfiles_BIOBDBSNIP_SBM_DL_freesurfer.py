@@ -1,10 +1,28 @@
+"""
+Builds the SBM vertex-wise input arrays for the 763 participants: reads each participant's
+FreeSurfer xhemi textures (fsaverage, 163,842 vertices per hemisphere), keeps cortical thickness,
+curvature and sulcal depth, and stacks them into one array per hemisphere, plus a metadata file
+in the same participant order. The arrays are downsampled to order 5 (10,242 vertices) in 07 and 20.
+
+Paper:     input of the SBM vertex-wise analyses (07, 20)
+Inputs:    FreeSurfer outputs of BIOBD and BSNIP (xhemi-textures.npy, channels.txt),
+           biobd-bsnip_cat12vbm_participants.csv, indices_tr_te_all_lrncurv_splits_DL.pkl
+Outputs:   surface-lh_data.npy, surface-rh_data.npy, metadata.tsv
+Run after: none (works from the FreeSurfer outputs)
+
+WARNING: running this script overwrites the output files above if they already exist.
+"""
+
 import os
+import warnings
 from glob import glob
-from tqdm import tqdm # optional
+from tqdm import tqdm
 
 import numpy as np
 import pandas as pd
 
+import sys
+sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))) # parent folder, to find utils.py
 from utils import read_pkl, get_predict_sites_list
 
 # inputs
@@ -13,6 +31,7 @@ BSNIP_PATH = "/neurospin/psy/bsnip1/derivatives/freesurfer_v7.1.1"
 BIOBDBSNIP_OG_DATA_DIR = "/neurospin/signatures/psysbox_analyses/202104_biobd-bsnip_cat12vbm_predict-dx/"
 DATA_DIR = "/neurospin/signatures/2024_petiton_biobd-bsnip-predict-dx/data/processed/"
 SPLITS_DICT = DATA_DIR+"indices_tr_te_all_lrncurv_splits_DL.pkl"
+PARTICIPANTS_FILE = os.path.join(BIOBDBSNIP_OG_DATA_DIR, "biobd-bsnip_cat12vbm_participants.csv")
 
 # outputs
 LH_DATA = DATA_DIR+"surface-lh_data.npy"
@@ -20,8 +39,7 @@ RH_DATA = DATA_DIR+"surface-rh_data.npy"
 META_DATA = DATA_DIR+"metadata.tsv"
 
 def get_participants_loso():
-    participants_filename = os.path.join(BIOBDBSNIP_OG_DATA_DIR, "biobd-bsnip_cat12vbm_participants.csv")
-    participants = pd.read_csv(participants_filename) 
+    participants = pd.read_csv(PARTICIPANTS_FILE) 
 
     dict_=read_pkl(SPLITS_DICT)
     all_participants_LOSO_max_train_size = []
@@ -81,9 +99,9 @@ def concat_npy(dataset_name, biobd_subs, bsnip_subs):
         sub_npy = main_path.replace('sub-*',sub)
         sub_npy = np.load(sub_npy)
 
-        # separate them by hemisphere*
+        # separate them by hemisphere
         lh_sub = sub_npy[0,:4,:]
-        # we keep the thickness, curvature, and sulcal morphology measures but leave out the area meaqures at row index 2 of the array
+        # we keep the thickness, curvature, and sulcal morphology measures but leave out the area measures at row index 2 of the array
         lh_sub = lh_sub[[0, 1, 3], :] 
 
         rh_sub = sub_npy[0,4:,:]
@@ -96,12 +114,16 @@ def concat_npy(dataset_name, biobd_subs, bsnip_subs):
     lh_data = np.stack(lh_data, axis=0)
     rh_data = np.stack(rh_data, axis=0)
     print(lh_data.shape, rh_data.shape)
-    # put them in the format asked by Corentin
+    # reshape to (subjects, vertices, channels), which is required to execute the deep learning code
     lh_data = np.transpose(lh_data, axes=[0,2,1])
     rh_data = np.transpose(rh_data, axes=[0,2,1])
     print(lh_data.shape, rh_data.shape)
 
     return lh_data, rh_data
+
+def warn_if_exists(path):
+    if os.path.exists(path):
+        warnings.warn(f"overwriting existing file: {path}")
 
 def save_npy_and_metadata_files(save_npy=False, save_metadata=False):
     biobd_subs = get_subjects(BIOBD_PATH)
@@ -130,16 +152,16 @@ def save_npy_and_metadata_files(save_npy=False, save_metadata=False):
     biobd_bsnip_rh = np.concatenate([biobd_rh, bsnip_rh], axis=0)
     biobd_bsnip_subs = biobd_subs + bsnip_subs
 
-    # print(biobd_bsnip_lh.shape, biobd_bsnip_rh.shape)
     print(len(biobd_bsnip_subs), biobd_bsnip_subs[:5], biobd_bsnip_subs[-5:])
 
     # save npy files for left and right hemispheres
     if save_npy:
+        warn_if_exists(LH_DATA)
+        warn_if_exists(RH_DATA)
         np.save(LH_DATA, biobd_bsnip_lh)
         np.save(RH_DATA, biobd_bsnip_rh)
 
-    participants_filename = os.path.join(BIOBDBSNIP_OG_DATA_DIR, "biobd-bsnip_cat12vbm_participants.csv")
-    participants = pd.read_csv(participants_filename) 
+    participants = pd.read_csv(PARTICIPANTS_FILE) 
     biobd_bsnip_subs = [s[4:] if s.startswith('sub-') else s for s in biobd_bsnip_subs]
 
     participants_subjectsLOSO = participants[participants["participant_id"].isin(biobd_bsnip_subs)]
@@ -149,10 +171,12 @@ def save_npy_and_metadata_files(save_npy=False, save_metadata=False):
     metadata_df["sex"] = metadata_df["sex"].replace({0: "male", 1: "female"})
 
     # save metadata file
-    if save_metadata : metadata_df.to_csv(META_DATA, sep='\t', index=False)
+    if save_metadata:
+        warn_if_exists(META_DATA)
+        metadata_df.to_csv(META_DATA, sep='\t', index=False)
 
 def main():
-    save_npy_and_metadata_files()
+    save_npy_and_metadata_files(save_npy=True, save_metadata=True)
 
 if __name__ == "__main__":
     main()

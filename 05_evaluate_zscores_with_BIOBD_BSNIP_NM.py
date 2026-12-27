@@ -1,7 +1,7 @@
 
-import os, numpy as np, pandas as pd, sys, pickle
-from PCNtoolkit.pcntoolkit.util.utils import create_bspline_basis
-from PCNtoolkit.pcntoolkit.normative import predict
+import os, numpy as np, pandas as pd, sys
+# from PCNtoolkit.pcntoolkit.util.utils import create_bspline_basis
+# from PCNtoolkit.pcntoolkit.normative import predict
 from sklearn.preprocessing import StandardScaler
 import matplotlib.pyplot as plt
 import seaborn as sns
@@ -13,7 +13,7 @@ from save_df_results_and_plot_learning_curves import get_list_mean_and_std, plot
 from utils import get_participants, get_predict_sites_list,save_pkl, has_nan, has_inf, has_zero, has_zeros_col, \
         get_LOSO_CV_splits_N861, get_LOSO_CV_splits_N763, create_folder_if_not_exists, get_classifier, get_scores, read_pkl, \
             remove_zeros
-sys.path.append('/neurospin/psy_sbox/temp_sara/')
+sys.path.append('/neurospin/signatures/temp_sara/')
 from pylearn_mulm.mulm.residualizer import Residualizer
 
 ROOT= "/neurospin/signatures/2024_petiton_biobd-bsnip-predict-dx/"
@@ -804,9 +804,25 @@ def get_dataframe_zscores(N763=True, include_subcorticalROI=True, atlas_SBM="Des
 
     return results
 
+
+def plot_line_diff_color_for_VBM_SBM(means, N_values, color_dict, classifier, label_dict, diffauc, \
+                                     cpt, linestyle_="solid", alpha=1,morphometry="VBM"):
+    """
+        plot line for one classifier for learning curve plot
+    """
+    if cpt==0 and cpt!=10 : 
+        sns.lineplot(x=N_values, y=means, linewidth=5,\
+                               label=morphometry+" ($\Delta$ = "+str(round(diffauc,2))+")", \
+                                color= color_dict[morphometry],linestyle=linestyle_, alpha=alpha) 
+    elif cpt ==10:
+        sns.lineplot(x=N_values, y=means, linewidth=5, label=label_dict[classifier]+" (AUC = "+str(round(diffauc,2))+")", \
+                     color= color_dict[morphometry],linestyle=linestyle_, alpha=alpha)
+    else : 
+        sns.lineplot(x=N_values, y=means, linewidth=5,  color= color_dict[morphometry],linestyle=linestyle_,alpha=alpha)
+    
 def plot_roi_vs_nm_comparison(metric="roc_auc", N763=True):
     """
-    Simple plot comparing ROI vs NM features for SBM (EN) and VBM (SVM) classifiers
+    Simple plot comparing ROI vs NM features for SBM (EN) and VBM (EN) classifiers
     """
     N_values = [75, 150, 200, 300, 400, 450, 500, 600, 700] if N763 else [100,175,250,350,400,500,600,700,800]
     dataset = "N763" if N763 else "N861"
@@ -815,11 +831,11 @@ def plot_roi_vs_nm_comparison(metric="roc_auc", N763=True):
     results_all = read_pkl(PATH_ALL_CLASSIF_DF)
     
     fig, ax = plt.subplots(figsize=(10, 6))
-    deep_palette = sns.color_palette("deep")
+    color_palette = sns.color_palette("colorblind")
 
     color_dict={
-        "EN" : deep_palette[1],
-        "svm" : deep_palette[4],
+        "VBM" : color_palette[2],
+        "SBM" : color_palette[3],
     }
 
     label_dict={
@@ -830,22 +846,27 @@ def plot_roi_vs_nm_comparison(metric="roc_auc", N763=True):
     # Plot SBM with EN classifier
     sbm_roi, _, sbmaucROI = get_list_mean_and_std(results_all, "EN", "SBM_ROI", "Destrieux", metric, dataset)
     sbm_nm, _, sbm_auczscores= get_list_mean_and_std(results_zscores, "EN", "zscores_SBM_ROI", "Destrieux", metric, dataset)
-
-    plot_line(sbm_roi, N_values, color_dict, "EN", label_dict, 0, cpt=0, linestyle_="solid",alpha=1)
     diffauc_sbm = sbmaucROI-sbm_auczscores
-    plot_line(sbm_nm, N_values, color_dict, "EN", label_dict, diffauc_sbm, cpt=1, linestyle_="dashed",alpha=1)
+    plot_line_diff_color_for_VBM_SBM(sbm_roi, N_values, color_dict, "EN", label_dict, diffauc_sbm, cpt=0, linestyle_="solid",alpha=1,morphometry="SBM")
+    plot_line_diff_color_for_VBM_SBM(sbm_nm, N_values, color_dict, "EN", label_dict, 0, cpt=1, linestyle_="dashed",alpha=1,\
+                                     morphometry="SBM")
     
     # Plot VBM with SVM classifier
-    vbm_roi, _, vbmaucROI = get_list_mean_and_std(results_all, "svm", "VBM_ROI", "Neuromorphometrics", metric, dataset)
-    vbm_nm, _, vbm_auczscores = get_list_mean_and_std(results_zscores, "svm", "zscores_VBM_ROI", "Neuromorphometrics", metric, dataset)
+    vbm_roi, _, vbmaucROI = get_list_mean_and_std(results_all, "EN", "VBM_ROI", "Neuromorphometrics", metric, dataset)
+    vbm_nm, _, vbm_auczscores = get_list_mean_and_std(results_zscores, "EN", "zscores_VBM_ROI", "Neuromorphometrics", metric, dataset)
     diffauc_vbm = vbmaucROI-vbm_auczscores
-    plot_line(vbm_roi, N_values, color_dict, "svm", label_dict, 0, cpt=0, linestyle_="solid",alpha=1)
-    plot_line(vbm_nm, N_values, color_dict, "svm", label_dict, diffauc_vbm, cpt=1, linestyle_="dashed",alpha=1)
+    plot_line_diff_color_for_VBM_SBM(vbm_roi, N_values, color_dict, "EN", label_dict, diffauc_vbm, cpt=0, linestyle_="solid",alpha=1, morphometry="VBM")
+    plot_line_diff_color_for_VBM_SBM(vbm_nm, N_values, color_dict, "EN", label_dict, 0, cpt=1, linestyle_="dashed",alpha=1,\
+                                     morphometry="VBM")
 
+    print("SBM ROI ROC AUCs:",sbm_roi)
+    print("SBM NM ROC AUCs:",sbm_nm)
+    print("\nVBM ROI ROC AUCs:",vbm_roi)
+    print("VBM NM ROC AUCs:",vbm_nm)
     
     ax.set_xlabel("training dataset size", fontsize=25)
     ax.set_ylabel(f"Mean {metric.upper().replace('_', '-')} over LOSO test sites", fontsize=25)
-    ax.set_title("Normative Modeling (z-scores) vs ROI features - classification performance", fontsize=30)
+    ax.set_title("Normative Modeling ROI vs. raw ROI - classification performance", fontsize=30)
     ax.legend()
     ax.grid(True)
     ax = plt.gca()
@@ -857,8 +878,10 @@ def plot_roi_vs_nm_comparison(metric="roc_auc", N763=True):
     line_gray = Line2D([0], [0], color='grey', label='Regular Gray Line')
     line_gray.set_linewidth(4)
 
-    list_legend = [f"AUC : VBM ROI ({np.round(vbmaucROI,2)}), SBM ROI ({np.round(sbmaucROI,2)})",\
-                   f"AUC : VBM NM ({np.round(vbm_auczscores,2)}), SBM NM ({np.round(sbm_auczscores,2)})"]
+    list_legend = [
+        f"raw-ROI AUC : VBM ({vbmaucROI:>5.2f}), SBM ({sbmaucROI:>5.2f})",
+        f"NM-ROI AUC : VBM ({vbm_auczscores:>5.2f}), SBM ({sbm_auczscores:>5.2f})"
+    ]
 
     legend2 = ax.legend([line_gray, line], list_legend, loc="upper left", bbox_to_anchor=(0, 0.15), fontsize=20)
     ax.add_artist(legend1)

@@ -26,13 +26,12 @@ import nibabel.freesurfer.io as fsio
 
 from utils import read_pkl, save_pkl, get_reshaped_4D, remove_zeros, get_predict_sites_list
 
-# VBM voxelwise data
-from torchvision.transforms.transforms import Compose
-from deep_learning_vbm.transforms import Crop, Padding, Normalize
-from deep_learning_vbm.BD_dataset import BipolarDataset
 
-sys.path.append('/neurospin/psy_sbox/temp_sara/')
+sys.path.append('/neurospin/signatures/temp_sara/')
 from pylearn_mulm.mulm.residualizer import Residualizer
+
+from fwd_maps_utils import compute_covariance, get_fwd_map_sbm_vertexwise_L2LR, get_sbm_vertex_wise_data_SML, get_fwd_map_vbm_voxelwise, \
+    reshape_cov_sbm_vertex_by_fold, apply_transforms, reverse_initial_transform, get_destrieux_lh_rn_names_and_labels
 
 VBMLOOKUP_FILE = "/drf/local/spm12/tpm/labels_Neuromorphometrics.xml"
 VOL_FILE_VBM = "/drf/local/spm12/tpm/labels_Neuromorphometrics.nii"
@@ -63,37 +62,25 @@ PATH_SBM_DESTRIEUX="/drf/local/freesurfer-7.1.1/subjects/fsaverage_sym/label/"
 # outputs
 IMAGE_VOXELWISE_VBM_FWDMAP_PATH = ROOT+"reports/forward_maps_VBM_voxelwise.nii"
 PATH_FWDMAP_VOXELWISE_PER_ROI_NEUROMORPHOMETRICS=ROOT+"reports/dict_cov_by_roi_neuromorphometrics_for_voxelwise_fwd_map.json"
-IMG_PATH_FWD_MAP_PNG_VBM=ROOT+"reports/forwardmaps_images/fwd_map_vbm_voxelwise.png"
+IMG_PATH_FWD_MAP_PNG_VBM=ROOT+"images/forward_maps/fwd_map_vbm_voxelwise.png"
 COVARIANCES_VBM_VOXELWISE = ROOT+'reports/covariances_fwd_model_VBM_voxelwise.npy'
-COVARIANCES_SBM_VERTEXWISE = ROOT+'reports/covariances_fwd_model_SBM_vertexwise.npy'
-COVARIANCES_SBM_VERTEXWISE_RESHAPED_LH = ROOT+'reports/covariances_fwd_model_SBM_vertexwise_reshaped_lh.npy'
-COVARIANCES_SBM_VERTEXWISE_RESHAPED_RH = ROOT+'reports/covariances_fwd_model_SBM_vertexwise_reshaped_rh.npy'
-IMG_PATH_FWD_MAP_PNG_SBM=ROOT+"reports/forwardmaps_images/"
+COVARIANCES_VBM_VOXELWISE_BY_FOLD = ROOT+'reports/covariances_fwd_model_VBM_voxelwise_by_fold.npy'
+COVARIANCES_SBM_VERTEXWISE = ROOT+'reports/covariances_fwd_model_SBM_vertexwise_L2LR.npy'
+COVARIANCES_SBM_VERTEXWISE_BY_FOLD = ROOT+'reports/covariances_fwd_model_SBM_vertexwise_L2LR_by_fold.npy'
 
-def compute_covariance(Xtest_, scores_test, verbose=False):
-    # Number of samples (n) and features (m)
-    n, m = Xtest_.shape
-    if verbose: print("n,m",n,m)
-    
-    # Mean of the scores_test
-    mean_scores = np.mean(scores_test)
-    
-    # Mean of each feature in Xtest
-    mean_Xtest = np.mean(Xtest_, axis=0)
-    if verbose: print("mean of each column/voxel of Xtest : ",np.shape(mean_Xtest))
-    
-    # Center the features and scores
-    X_centered = Xtest_ - mean_Xtest
-    scores_centered = scores_test - mean_scores
+COVARIANCES_SBM_VERTEXWISE_RESHAPED_LH = ROOT+'reports/covariances_fwd_model_SBM_vertexwise_reshaped_lh_L2LR.npy'
+COVARIANCES_SBM_VERTEXWISE_RESHAPED_RH = ROOT+'reports/covariances_fwd_model_SBM_vertexwise_reshaped_rh_L2LR.npy'
 
-    if verbose: print("X_centered",np.shape(X_centered), type(X_centered))
+COVARIANCES_SBM_VERTEXWISE_RESHAPED_LH_BY_FOLD = ROOT+'reports/covariances_fwd_model_SBM_vertexwise_reshaped_lh_L2LR_by_fold.npy'
+COVARIANCES_SBM_VERTEXWISE_RESHAPED_RH_BY_FOLD = ROOT+'reports/covariances_fwd_model_SBM_vertexwise_reshaped_rh_L2LR_by_fold.npy'
 
-    if verbose: print("np.shape X_centered.T",np.shape(X_centered.T), type(X_centered.T))
-    if verbose: print("scores_centered",np.shape(scores_centered), type(scores_centered))
-    
-    # Compute covariance between each feature and scores_test
-    covariance = (X_centered.T@scores_centered) / (n-1) # n-1 pour prendre en compte les degrés de liberté de l'échantillon vs. la pop totale
-    return covariance
+IMG_PATH_FWD_MAP_PNG_SBM=ROOT+"images/forward_maps/"
+COVARIANCES_VBM_ROI=ROOT+'reports/covariances_fwd_model_VBM_roi.pkl'
+COVARIANCES_SBM_ROI=ROOT+'reports/covariances_fwd_model_SBM_roi.pkl'
+COVARIANCES_VBM_ROI_BY_FOLD=ROOT+'reports/covariances_fwd_model_VBM_roi_by_fold.pkl'
+COVARIANCES_SBM_ROI_BY_FOLD=ROOT+'reports/covariances_fwd_model_SBM_roi_by_fold.pkl'
+
+
 
 def get_vbm_roi():
     """
@@ -115,105 +102,16 @@ def get_sbm_roi():
     assert len(list_rois) == 296 + 34
     return dfroi, list_rois
 
-def apply_transforms(dataset, type_feature="vbm"):
-    """
-    applies transforms that were applied to VBM voxelwise images before being fed to the classifier
-    """
-    assert type_feature in ["vbm","sbm"]
-
-    all_transformed_images = []
-    for i in range(len(dataset)):
-        sample, target, idx = dataset[i]  # This applies transforms
-        if type_feature=="sbm":
-            lh_data, rh_data = sample["surface-lh_data"], sample["surface-rh_data"]
-            lh_data, rh_data = np.array(lh_data), np.array(rh_data)
-            sample = np.concatenate((lh_data, rh_data),axis=1)
-        all_transformed_images.append(sample)
-    all_transformed_images = np.array(all_transformed_images)
-    return all_transformed_images
-
-def interpolate_data_multimod(data, by=1, up_indices=None):
-    n_samples, n_vertices, n_features = data.shape
-    upsampled = []
-
-    for f in range(n_features):
-        print(f, " /n_features")
-        data_f = data[:, :, f:f+1]  # keep 3D (n_samples, n_vertices, 1)
-        up_f = interpolate_data(data_f, by=by, up_indices=up_indices)
-        upsampled.append(up_f)
-
-    # stack features back
-    upsampled = np.concatenate(upsampled, axis=2)  # shape: (n_samples, n_new_vertices, n_features)
-    return upsampled
-
-
-def reverse_initial_transform(x, ico_order=5):
-    """
-    x (numpy array): shape (n_samples, n_features, n_vertices_downsampled)
-        downsampled + axis-swapped data.
-
-    returns
-        upsampled_data (numpy array): shape (n_samples, n_vertices_full, n_features)
-            reconstructed data at order 7.
-    """
-    # undo swapaxes (back to (n_samples, n_vertices, n_features))
-    x = np.swapaxes(x, 1, 2)
-    print("swapaxes undone ",np.shape(x))
-
-    # get ico vertices
-    from_verts, _ = icosahedron(ico_order)
-    to_verts, _ = icosahedron(7)
-    # print("from_verts ", np.shape(from_verts),"  ", np.shape(to_verts)) #(10242, 3)    (163842, 3)
-    # print(type(from_verts))# np array
-
-    # print("x.shape ", x.shape) #(1, 10242, 3)
-
-    n_samples, n_vertices, n_features = x.shape
-    # print("n_samples, n_vertices, n_features  ",n_samples, n_vertices, n_features ) #1 10242 3
-
-    upsampled = interpolate_data_multimod(x, by=7 - ico_order)
-
-    return upsampled
-
-
-
-def get_vbm_wholebrain(site):
-    input_transforms = Compose([Crop((1, 121, 128, 121)), Padding([1, 128, 128, 128], mode='constant'),  Normalize()])
-
-    dataset_train = BipolarDataset(site=site, preproc="vbm", split="train", transforms=input_transforms, datasize_idx=8, N763=False)
-    dataset_test = BipolarDataset(site=site,preproc="vbm", split="test",transforms=input_transforms, datasize_idx=8, N763=False) 
-    
-    dataset_train = apply_transforms(dataset_train)
-    dataset_test = apply_transforms(dataset_test)
-    print("dataset_train ",np.shape(dataset_train), type(dataset_train))
-    print("dataset_test ",np.shape(dataset_test), type(dataset_test))
-    return dataset_train, dataset_test
-
-def get_scores_voxelwise_VBM(dl_tl_5de_tr, dl_tl_5de_te, site):
-    """
-    get classificaiton scores for a specific site for 5-DE TL and VBM voxelwise features
-    """
-    maskvbm_tr = (
-        (dl_tl_5de_tr["site"] == site) &
-        (dl_tl_5de_tr["train_idx"] == 8) &
-        (dl_tl_5de_tr["combination"] == 1)
-    )
-    maskvbm_te = (
-        (dl_tl_5de_te["site"] == site) &
-        (dl_tl_5de_te["train_idx"] == 8) &
-        (dl_tl_5de_te["combination"] == 1)
-    )
-    dl_tl_5de_tr_one_combination = dl_tl_5de_tr[maskvbm_tr].copy()
-    dl_tl_5de_te_one_combination = dl_tl_5de_te[maskvbm_te].copy()
-    ypred_voxelwise_vbm_tr = dl_tl_5de_tr_one_combination["mean_ypred"].values
-    ypred_voxelwise_vbm_te = dl_tl_5de_te_one_combination["mean_ypred"].values
-    ypred_voxelwise_vbm_tr = ypred_voxelwise_vbm_tr[0]
-    ypred_voxelwise_vbm_te = ypred_voxelwise_vbm_te[0]
-    return ypred_voxelwise_vbm_tr, ypred_voxelwise_vbm_te
 
 # def get_svm_wholebrain():
 # include data transforms
-def get_fwd_map_roi(scores, dfroi, list_rois, formula_res):
+def get_fwd_map_roi(scores, dfroi, list_rois, formula_res, by_fold=False):
+    """by_fold is False to concatenate all test set values and scores and compute
+    the covariance Cov(X_test, scores_test) for all subjects at once, resulting in an array
+    of size the number of features
+
+    by_fold is True if we wish to save covariances for each fold's X_test, score_test, resulting
+    in an array of 12 (nb of folds-sites) x nb of features"""
     all_Xim_tests, all_scores_tests = [], []
     ##loop on sites
     for site in get_predict_sites_list():
@@ -247,31 +145,13 @@ def get_fwd_map_roi(scores, dfroi, list_rois, formula_res):
         all_scores_tests.append(scores[site]["score test"])
         all_Xim_tests.append(X_test)
 
-    # concatenate scores and input brain measures for all LOSO CV test sites
-    all_Xim_tests = np.concatenate(all_Xim_tests,axis=0)
-    all_scores_tests = np.concatenate(all_scores_tests,axis=0)
+    if not by_fold:
+        # concatenate scores and input brain measures for all LOSO CV test sites
+        all_Xim_tests = np.concatenate(all_Xim_tests,axis=0)
+        all_scores_tests = np.concatenate(all_scores_tests,axis=0)
     return all_Xim_tests, all_scores_tests
 
-def get_fwd_map_vbm_voxelwise(dl_tl_5de_tr, dl_tl_5de_te):
-    all_Xim_tests, all_scores_tests = [], []
-    ##loop on sites
-    for site in get_predict_sites_list():
-        # get prediction scores
-            y_pred_tr, y_pred_te = get_scores_voxelwise_VBM(dl_tl_5de_tr, dl_tl_5de_te, site)
-            print("y_pred_te ",np.shape(y_pred_te))
-            _, dataset_test = get_vbm_wholebrain(site)
-            dataset_test = dataset_test.squeeze()
-            print("dataset test squeeze ",dataset_test.shape)
-            dataset_test = dataset_test.reshape(dataset_test.shape[0], -1) 
 
-            print("dataset test squeeze ",dataset_test.shape)
-            all_Xim_tests.append(dataset_test.squeeze())
-            all_scores_tests.append(y_pred_te)
-            
-    # concatenate scores and input brain measures for all LOSO CV test sites
-    all_Xim_tests = np.concatenate(all_Xim_tests,axis=0)
-    all_scores_tests = np.concatenate(all_scores_tests,axis=0)
-    return all_Xim_tests, all_scores_tests
 
 def plot_glassbrain_VBM_ROI(dict_plot=None, title=""): 
     """
@@ -370,7 +250,7 @@ def unpad(padded, original_shape):
         slices.append(slice(0, padded.shape[_]))
     return padded[tuple(slices)]
 
-def get_sbm_vertex_wise_data(site="Baltimore", traindata_size=8, metrics=["thickness", "curv", "sulc"], ico_order=5):
+def get_sbm_vertex_wise_data_DL(site="Baltimore", traindata_size=8, metrics=["thickness", "curv", "sulc"], ico_order=5):
 
     data_dict = {}
     for mod in MODALITIES_SBM_VERTEXWISE:
@@ -423,12 +303,15 @@ def get_sbm_vertex_wise_data(site="Baltimore", traindata_size=8, metrics=["thick
 
     return dataset_train, dataset_test
 
-def get_fwd_map_sbm_vertexwise():
+
+
+def get_fwd_map_sbm_vertexwise_5DETL():
+    """ to compute fwd map with scores from 5-DE TL SBM vertex-wise model"""
     tl = read_pkl(PATH_DICT_5DE_TL_SBM)
     all_scores_tests, all_Xim_tests = [], []
     for site in get_predict_sites_list():
         all_scores_tests.append(tl[1][site]["ypred_te"]) # combination number = 1
-        _, dataset_te = get_sbm_vertex_wise_data(site)
+        _, dataset_te = get_sbm_vertex_wise_data_DL(site)
         all_Xim_tests.append(dataset_te)
         print(np.shape(dataset_te))
 
@@ -443,27 +326,11 @@ def get_fwd_map_sbm_vertexwise():
     assert np.shape(all_Xim_tests) == (763, 3 * 20484)
     return all_Xim_tests, all_scores_tests
 
-def get_destrieux_lh_rn_names_and_labels():
-    # Left and right annotation files
-    lh_annot_file = PATH_SBM_DESTRIEUX+"lh.aparc.a2009s.annot"
-    rh_annot_file = PATH_SBM_DESTRIEUX+"rh.aparc.a2009s.annot"
 
-    # Read annotation files
-    lh_labels, _, lh_names = fsio.read_annot(lh_annot_file)
-    rh_labels, _, rh_names = fsio.read_annot(rh_annot_file)
-    # lh_labels / rh_labels: arrays of shape (163842,), label index for each vertex (163842 = nb of vertices)
-    # lh_ctab: color table (mapping index --> RGBA + integer ID)
-    # lh_names: list of ROI names
 
-    lh_names = [roi.decode("utf-8") for roi in lh_names]
-    rh_names = [roi.decode("utf-8") for roi in rh_names]
-    assert lh_names==rh_names # the two lists are supposed to be the same 
-    # adding substrings to differentiate the two hemispheres
-    lh_names=["lh_"+roi for roi in lh_names]
-    rh_names=["rh_"+roi for roi in rh_names]
-    return lh_names, rh_names, lh_labels, rh_labels
 
-def create_SBM_plot_from_dict_roi_cov(dict_cov, threshold=None):
+
+def create_SBM_plot_from_dict_roi_cov(dict_cov, threshold=None, by_fold=False, save_fig=True):
     """
     creates SBM ROI surface plots for ROI wise covariances 
     only for thickness ROI (only ROIs over threshold)
@@ -525,8 +392,10 @@ def create_SBM_plot_from_dict_roi_cov(dict_cov, threshold=None):
     )
     plt.subplots_adjust(wspace=0.1, left=0.05, right=0.95)
 
-    if threshold : plt.savefig(IMG_PATH_FWD_MAP_PNG_SBM+f"lh_thickness_threshold95thpercentile_ROIwise.png", dpi=300)
-    else : plt.savefig(IMG_PATH_FWD_MAP_PNG_SBM+f"lh_thickness_ROIwise.png", dpi=300)
+    str_by_fold = "_by_fold" if by_fold else ""
+    if save_fig:
+        if threshold : plt.savefig(IMG_PATH_FWD_MAP_PNG_SBM+f"lh_thickness_threshold95thpercentile_ROIwise{str_by_fold}.png", dpi=300)
+        else : plt.savefig(IMG_PATH_FWD_MAP_PNG_SBM+f"lh_thickness_ROIwise{str_by_fold}.png", dpi=300)
     plt.close()
 
     # Right hemisphere
@@ -558,8 +427,9 @@ def create_SBM_plot_from_dict_roi_cov(dict_cov, threshold=None):
     )
     plt.subplots_adjust(wspace=0.1, left=0.05, right=0.95)
 
-    if threshold : plt.savefig(IMG_PATH_FWD_MAP_PNG_SBM+f"rh_thickness_threshold95thpercentile_ROIwise.png", dpi=300)
-    else : plt.savefig(IMG_PATH_FWD_MAP_PNG_SBM+f"rh_thickness_ROIwise.png", dpi=300)
+    if save_fig:
+        if threshold : plt.savefig(IMG_PATH_FWD_MAP_PNG_SBM+f"rh_thickness_threshold95thpercentile_ROIwise{str_by_fold}.png", dpi=300)
+        else : plt.savefig(IMG_PATH_FWD_MAP_PNG_SBM+f"rh_thickness_ROIwise{str_by_fold}.png", dpi=300)
     plt.close()
 
 
@@ -629,6 +499,22 @@ def get_sbm_vertexwise_plots_and_mean_cov_by_roi(cov_lh, cov_rh, threshold=None)
     df_signed = pd.DataFrame(list(roi_means_signed.items()), columns=["ROI", "MeanAbsCovSigned"])
     df = pd.merge(df, df_signed, on="ROI", how="inner")
     print(df)
+
+    """
+    results with L2LR: 
+                                            ROI  MeanAbsCov  MeanAbsCovSigned
+    0        lh_G_and_S_frontomargin_thickness    0.232726         -0.232726
+    1       lh_G_and_S_occipital_inf_thickness    0.191043         -0.191043
+    2         lh_G_and_S_paracentral_thickness    0.250742         -0.250742
+    3          lh_G_and_S_subcentral_thickness    0.124759         -0.124759
+    4    lh_G_and_S_transv_frontopol_thickness    0.183323         -0.183323
+    ..                                     ...         ...               ...
+    439                   rh_S_suborbital_sulc    0.274533         -0.274533
+    440                  rh_S_subparietal_sulc    0.156871          0.156871
+    441                 rh_S_temporal_inf_sulc    0.252302          0.252302
+    442                 rh_S_temporal_sup_sulc    0.142007          0.142007
+    443          rh_S_temporal_transverse_sulc    0.235787         -0.235787
+    """
     roi_means_thickness = {k:v for k,v in roi_means.items() if k.endswith("_thickness")}
     roi_means_curv = {k:v for k,v in roi_means.items() if k.endswith("_curv")}
     roi_means_sulc = {k:v for k,v in roi_means.items() if k.endswith("_sulc")}
@@ -641,30 +527,74 @@ def get_sbm_vertexwise_plots_and_mean_cov_by_roi(cov_lh, cov_rh, threshold=None)
     print("overall covariances (abs values) 95th percentile ",percentiles["all"])
     print("95th percentile abs cov CT", round(percentiles["thickness"],4)) 
     for k, v in sorted(roi_means_thickness.items(), key=lambda x: x[1], reverse=True):
-        if np.abs(v)>=percentiles["all"]:
+        if np.abs(v)>=percentiles["thickness"]:
             sign_roi=np.sign(roi_means_signed[k])
             print(f"{k:<40}: {sign_roi*round(v,4):>10.4f}")
 
     print("\n95th percentile abs cov curvature", round(percentiles["curv"],4)) 
     for k, v in sorted(roi_means_curv.items(), key=lambda x: x[1], reverse=True):
-        if np.abs(v)>=percentiles["all"]:
+        if np.abs(v)>=percentiles["curv"]: # change "curv" to "all" for overall 95th percentile
             sign_roi=np.sign(roi_means_signed[k])
             print(f"{k:<40}: {sign_roi*round(v,4):>10.4f}")
 
     print("\n95th percentile abs cov sulcation", round(percentiles["sulc"],4)) 
     for k, v in sorted(roi_means_sulc.items(), key=lambda x: x[1], reverse=True):
-        if np.abs(v)>=percentiles["all"]:
+        if np.abs(v)>=percentiles["sulc"]:
             sign_roi=np.sign(roi_means_signed[k])
             print(f"{k:<40}: {sign_roi*round(v,4):>10.4f}")
+    """
+    results with L2LR: 
+    if we use the overall cov abs value 95th percentile as threshold over all measures, we get only cortical
+     thickness ROIs:
+
+    overall covariances (abs values) 95th percentile  0.28683881292158714
+    95th percentile abs cov CT 0.3614
+    lh_S_front_sup_thickness                :    -0.4427
+    rh_S_oc_sup_and_transversal_thickness   :    -0.4106
+    rh_S_cingul-Marginalis_thickness        :    -0.3784
+    rh_S_intrapariet_and_P_trans_thickness  :    -0.3776
+    rh_G_parietal_sup_thickness             :    -0.3727
+    rh_S_subparietal_thickness              :    -0.3630
+    rh_G_cuneus_thickness                   :    -0.3620
+    rh_G_occipital_sup_thickness            :    -0.3616
+    rh_S_precentral-sup-part_thickness      :    -0.3609
+    lh_S_precentral-sup-part_thickness      :    -0.3560
+    lh_G_Ins_lg_and_S_cent_ins_thickness    :    -0.3555
+    lh_G_insular_short_thickness            :    -0.3507
+    rh_G_precuneus_thickness                :    -0.3289
+    rh_G_oc-temp_lat-fusifor_thickness      :    -0.3144
+    lh_G_precentral_thickness               :    -0.3134
+    rh_G_and_S_occipital_inf_thickness      :    -0.3126
+    lh_G_front_sup_thickness                :    -0.3039
+    lh_S_orbital_lateral_thickness          :    -0.3031
+    lh_G_front_inf-Opercular_thickness      :    -0.3010
+    lh_S_collat_transv_post_thickness       :    -0.2985
+    rh_S_collat_transv_post_thickness       :    -0.2983
+    lh_S_oc_middle_and_Lunatus_thickness    :    -0.2887
+    lh_G_temp_sup-G_T_transv_thickness      :    -0.2870
+
+    95th percentile abs cov curvature 0.1928
+
+    95th percentile abs cov sulcation 0.2453
+    """
 
     for i in range(len(metrics)):
-    # loop through metrics
+        print(metrics[i])
+        # loop through metrics
         path_img_lh= IMG_PATH_FWD_MAP_PNG_SBM+f"lh_{metrics[i]}_thresholded_95thpercentile_vertexwise.png" if threshold \
             else IMG_PATH_FWD_MAP_PNG_SBM+f"lh_{metrics[i]}_vertexwise.png"
         path_img_rh=IMG_PATH_FWD_MAP_PNG_SBM+f"rh_{metrics[i]}_thresholded_95thpercentile_vertexwise.png" if threshold else \
             IMG_PATH_FWD_MAP_PNG_SBM+f"rh_{metrics[i]}_vertexwise.png"
-    
-        if os.path.exists(path_img_lh) and  os.path.exists(path_img_rh):
+
+        cov_CT = cov_lh[:,i]
+        print(np.shape(cov_CT))
+        print("99th ",np.quantile(np.abs(cov_CT), 0.99))
+        print("95th ",np.quantile(np.abs(cov_CT), 0.95))
+        print("90th ",np.quantile(np.abs(cov_CT), 0.90))
+        
+        print("percentiles[metrics[i]] 95 ",percentiles[metrics[i]])
+        quit()
+        if not os.path.exists(path_img_lh) and not os.path.exists(path_img_rh):
             # create plots for SBM vertexwise data if the images don't already exist
 
             fsaverage = datasets.fetch_surf_fsaverage('fsaverage7')
@@ -705,6 +635,7 @@ def get_sbm_vertexwise_plots_and_mean_cov_by_roi(cov_lh, cov_rh, threshold=None)
             )
             plt.subplots_adjust(wspace=0.1, left=0.05, right=0.95)
             plt.savefig(path_img_lh, dpi=300)  
+            print("image saved to ",path_img_lh)
             plt.close()
 
             fig_rh, axes = plt.subplots(1, 2, subplot_kw={'projection': '3d'}, figsize=(12, 5), constrained_layout=True)
@@ -733,10 +664,13 @@ def get_sbm_vertexwise_plots_and_mean_cov_by_roi(cov_lh, cov_rh, threshold=None)
             )
             plt.subplots_adjust(wspace=0.1, left=0.05, right=0.95)
             plt.savefig(path_img_rh, dpi=300)  
+            print("image saved to ",path_img_rh)
             plt.close()
 
 
     """
+    results with 5-DE TL: 
+
     95th percentile abs cov CT 0.0648
     rh_S_precentral-inf-part_thickness      :    -0.0838
     lh_G_front_sup_thickness                :    -0.0805
@@ -795,7 +729,7 @@ def get_sbm_vertexwise_plots_and_mean_cov_by_roi(cov_lh, cov_rh, threshold=None)
     """
         
 
-def get_ROI_Neuromorphometrics_from_voxelwiseVBM(percentile_99):
+def get_ROI_Neuromorphometrics_from_voxelwiseVBM():
     """
     Get the ROIs of importance in the Neuromorphometrics atlas  
         for forward maps computed from voxel-wise VBM images. 
@@ -954,7 +888,42 @@ def get_ROI_Neuromorphometrics_from_voxelwiseVBM(percentile_99):
 
     """
 
-def forward_maps(preproc="vbm", granularity="roi", formula_res="age+sex+site"):
+
+
+def reshape_cov_sbm_vertex(covariances):
+    covariances = covariances.reshape((3, 20484))
+    # print("cov shape and type", type(covariances),np.shape(covariances))
+
+    # undo concatenation of Right and Left hemispheres
+    cov_lh = covariances[:, :int(20484/2)]
+    cov_rh = covariances[:, int(20484/2):]
+    print("cov left hemi shape and type", type(cov_lh),np.shape(cov_lh))
+
+    """
+    For 5-DE TL :
+    Original data shapes (from npy files of 3D volumes): 
+    Loading /neurospin/signatures/2024_petiton_biobd-bsnip-predict-dx/data/processed/surface-lh_data.npy...
+    Loaded surface-lh_data: (763, 163842, 3)  # Shape: (n_subjects, n_vertices, n_metrics)
+    Loading /neurospin/signatures/2024_petiton_biobd-bsnip-predict-dx/data/processed/surface-rh_data.npy...
+    Loaded surface-rh_data: (763, 163842, 3)  # Shape: (n_subjects, n_vertices, n_metrics)
+    """
+
+    cov_lh = cov_lh.reshape((1, *cov_lh.shape))
+    cov_rh = cov_rh.reshape((1, *cov_rh.shape))
+    cov_rh = np.swapaxes(cov_rh, 1, 2)
+    cov_lh = np.swapaxes(cov_lh, 1, 2)
+    print("cov left hemi shape and type", type(cov_lh),np.shape(cov_lh))
+    print("cov right hemi shape and type", type(cov_rh),np.shape(cov_rh))
+    cov_lh=cov_lh.squeeze()
+    cov_lh=cov_lh.squeeze()
+    # apply reverse transforms to get covariances in the space of features before transformations 
+    cov_lh = reverse_initial_transform(cov_lh) 
+    cov_rh = reverse_initial_transform(cov_rh) 
+    print("cov left hemi shape and type", type(cov_lh),np.shape(cov_lh))
+    print("cov right hemi shape and type", type(cov_rh),np.shape(cov_rh))
+    return cov_lh, cov_rh
+
+def forward_maps(preproc="vbm", granularity="roi", formula_res="age+sex+site", by_fold=False, on_test_set=True, on_train_set=False ):
     """
     Computes forward maps for :
         - GM and CSF volumes of VBM ROI, (but plots only GM volume related covariances)
@@ -965,123 +934,55 @@ def forward_maps(preproc="vbm", granularity="roi", formula_res="age+sex+site"):
     preproc (str) : chosen preprocessing, "vbm" or "sbm"
     granularity (str) : "roi" or "wholebrain" , wholebrain referring to voxelwise for VBM measures and vertexwise for SBM measures.
     formula_res (str) : residualization formula, only applied to ROI measures
+    by_fold (bool) : whether to compute forward maps for each fold separately or concatenating all values of the test set and the corresponding labels
+    on_test_set (bool) : whether to compute fwd maps on testing set data and predictions
+    on_train_set (bool) : whether to compute fwd maps on training set data and predictions
+
     """
 
     assert granularity in ["roi","wholebrain"]
     assert preproc in ["vbm","sbm"]
+    assert not (on_train_set and on_test_set)
 
     if granularity=="roi": # get input data and paths of classification scores
         if preproc=="vbm": 
             dfroi, list_rois = get_vbm_roi()
-            path_scores = ROOT+"results_classif/meta_model/scores_tr_te_N861_train_size_N8_vbmroi.pkl"
+            path_scores = ROOT+f"results_classif/meta_model/scores_tr_te_N861_train_size_N8_vbmroi.pkl"
         if preproc=="sbm": 
             dfroi, list_rois = get_sbm_roi()
-            path_scores = ROOT+"results_classif/meta_model/EN_N8_Destrieux_SBM_ROI_N763.pkl"
+            path_scores = ROOT+f"results_classif/meta_model/EN_N8_Destrieux_SBM_ROI_N763.pkl"
         # get prediction scores
         scores = read_pkl(path_scores)
-        print(scores.keys())
-        all_Xim_tests, all_scores_tests = get_fwd_map_roi(scores, dfroi, list_rois, formula_res)
-        # compute covariance
-        cov = compute_covariance(all_Xim_tests, all_scores_tests)
-        print(np.shape(cov), type(cov))
+        all_Xim_tests, all_scores_tests = get_fwd_map_roi(scores, dfroi, list_rois, formula_res,by_fold)
+        
 
-    if granularity =="wholebrain":
-        if preproc=="vbm": 
-            dl_tl_5de_tr = read_pkl(LEARNING_CRV_TL_DIR+"mean_ypred_252_combinations_df_TL_densenet_Train_set.pkl")
-            dl_tl_5de_te = read_pkl(LEARNING_CRV_TL_DIR+"mean_ypred_252_combinations_df_TL_densenet_Test_set.pkl")
-            
-            if not os.path.exists(COVARIANCES_VBM_VOXELWISE):
-                all_Xim_tests, all_scores_tests = get_fwd_map_vbm_voxelwise(dl_tl_5de_tr, dl_tl_5de_te)
-                cov = compute_covariance(all_Xim_tests, all_scores_tests) # compute covariance
-                np.save(COVARIANCES_VBM_VOXELWISE, cov.squeeze())
-            else : cov= np.load(COVARIANCES_VBM_VOXELWISE)
-            # reshape cov to shape of an image after transforms were applied (as fed to the CNN) 
-            cov = cov.reshape((1,128,128,128))
-            # the transforms were : 1. crop 2. pad 3. normalize, therefore here we
-            # 1. unpad, 2. uncrop (the normalization wouldn't make sense on covariances, since it was computed
-            # with different std and mean for different LOSO test sites + we're looking at the relative importance of voxels
-            # , not necessarily the absolute units matching raw images)
-            cov = unpad(cov, (1,121,128,121))
-            cov = uncrop(cov, (1,121,145,121))
-            cov = cov.squeeze()
-            assert cov.shape==(121,145,121)
-            print(cov.shape)
-            mask_img = nib.load(BINARY_BRAIN_MASK)
-            new_img = new_img_like(mask_img , cov)
-            nib.save(new_img, IMAGE_VOXELWISE_VBM_FWDMAP_PATH)
+        if by_fold: # compute covariance by fold
+            cov=[]
+            for fold_idx in range(len(all_Xim_tests)):
+                cov_fold=compute_covariance(all_Xim_tests[fold_idx], all_scores_tests[fold_idx])
+                cov.append(cov_fold)
 
-            fig = plt.figure(figsize=(20, 10))
-            percentile_99 = np.quantile(np.abs(cov), 0.99)
-            print(" 99th percentile absolute value : ",percentile_99)
+        else: # compute covariance for all test set predictions and scores
+            print(np.shape(all_Xim_tests))
+            cov = compute_covariance(all_Xim_tests, all_scores_tests)
 
-            display = plotting.plot_glass_brain(
-                new_img,
-                display_mode="ortho",
-                colorbar=True,
-                cmap=plt.cm.coolwarm,
-                plot_abs=False ,
-                alpha = 0.6 ,
-                threshold=percentile_99,
-                title="forward map voxelwise VBM",
-                figure = fig)
-
-            cbar = display._cbar  # Access the colorbar object
-            cbar.ax.tick_params(labelsize=20)  # Set the font size for the color bar labels
-            if not os.path.exists(IMG_PATH_FWD_MAP_PNG_VBM): display.savefig(IMG_PATH_FWD_MAP_PNG_VBM, dpi=300)
-            get_ROI_Neuromorphometrics_from_voxelwiseVBM(percentile_99)
-
-        if preproc=="sbm":
-            if not os.path.exists(COVARIANCES_SBM_VERTEXWISE_RESHAPED_LH) and not os.path.exists(COVARIANCES_SBM_VERTEXWISE_RESHAPED_RH):
-                if not os.path.exists(COVARIANCES_SBM_VERTEXWISE):
-                    all_Xim_tests, all_scores_tests = get_fwd_map_sbm_vertexwise()
-                    cov = compute_covariance(all_Xim_tests, all_scores_tests) # compute covariance
-                    print("cov shape and type", type(cov),np.shape(cov))
-                    np.save(COVARIANCES_SBM_VERTEXWISE, cov.squeeze())
-                else : cov= np.load(COVARIANCES_SBM_VERTEXWISE)
-                cov = cov.reshape((3, 20484))
-                print("cov shape and type", type(cov),np.shape(cov))
-
-                # undo concatenation of Right and Left hemispheres
-                cov_lh = cov[:, :int(20484/2)]
-                cov_rh = cov[:, int(20484/2):]
-                print("cov left hemi shape and type", type(cov_lh),np.shape(cov_lh))
-
-                """
-                Original data shapes (from npy files of 3D volumes): 
-                Loading /neurospin/signatures/2024_petiton_biobd-bsnip-predict-dx/data/processed/surface-lh_data.npy...
-                Loaded surface-lh_data: (763, 163842, 3)  # Shape: (n_subjects, n_vertices, n_metrics)
-                Loading /neurospin/signatures/2024_petiton_biobd-bsnip-predict-dx/data/processed/surface-rh_data.npy...
-                Loaded surface-rh_data: (763, 163842, 3)  # Shape: (n_subjects, n_vertices, n_metrics)
-                """
-                
-                cov_lh = cov_lh.reshape((1, *cov_lh.shape))
-                cov_rh = cov_rh.reshape((1, *cov_rh.shape))
-
-                # apply reverse transforms to get covariances in the space of features before transformations 
-                cov_lh = reverse_initial_transform(cov_lh) 
-                cov_rh = reverse_initial_transform(cov_rh) 
-                print("cov left hemi shape and type", type(cov_lh),np.shape(cov_lh))
-                print("cov right hemi shape and type", type(cov_rh),np.shape(cov_rh))
-                np.save(COVARIANCES_SBM_VERTEXWISE_RESHAPED_LH,cov_lh)
-                np.save(COVARIANCES_SBM_VERTEXWISE_RESHAPED_RH, cov_rh)
-
-            else: 
-                cov_lh = np.load(COVARIANCES_SBM_VERTEXWISE_RESHAPED_LH)
-                cov_rh = np.load(COVARIANCES_SBM_VERTEXWISE_RESHAPED_RH)
-                cov_lh=np.squeeze(cov_lh)
-                cov_rh=np.squeeze(cov_rh)
-                print("cov left hemi shape and type", type(cov_lh),np.shape(cov_lh)) # <class 'numpy.ndarray'> (163842, 3)
-                print("cov right hemi shape and type", type(cov_rh),np.shape(cov_rh)) # <class 'numpy.ndarray'> (163842, 3)
-                get_sbm_vertexwise_plots_and_mean_cov_by_roi(cov_lh, cov_rh) #, threshold=True)
-            
-                
-    if granularity=="roi":
         print("covariance array shape and type ", np.shape(cov),type(cov))
-        dict_cov = dict(zip(list_rois,cov))
+        if by_fold: dict_cov={site: dict(zip(list_rois,cov[i])) for i, site in enumerate(get_predict_sites_list())} 
+        else: dict_cov = dict(zip(list_rois,cov))
+        
+
+        if not os.path.exists(COVARIANCES_VBM_ROI_BY_FOLD) and preproc=="vbm" and by_fold: save_pkl(dict_cov,COVARIANCES_VBM_ROI_BY_FOLD)
+        if not os.path.exists(COVARIANCES_VBM_ROI) and preproc=="vbm": save_pkl(dict_cov,COVARIANCES_VBM_ROI)
+
+        if not os.path.exists(COVARIANCES_SBM_ROI_BY_FOLD) and preproc=="sbm" and by_fold: save_pkl(dict_cov,COVARIANCES_SBM_ROI_BY_FOLD)
+        if not os.path.exists(COVARIANCES_SBM_ROI) and preproc=="sbm": save_pkl(dict_cov,COVARIANCES_SBM_ROI)
         # print(dict_cov)
         
         if preproc=="vbm":
-            assert np.shape(cov)==(280,)
+            if by_fold: # create dict with {roi_name: mean_cov} for the mean covariances btw folds for each ROI
+                dict_cov = {roi: np.mean([site_dict[roi] for site_dict in dict_cov.values()]) for roi in next(iter(dict_cov.values()))}
+            else: assert np.shape(cov)==(280,)
+
             dict_GM = {k:v for k,v in dict_cov.items() if k.endswith("_GM_Vol")}
             percentile_95 = np.quantile(np.abs(list(dict_GM.values())), 0.95)
             print("95th percentile ", percentile_95)
@@ -1090,28 +991,37 @@ def forward_maps(preproc="vbm", granularity="roi", formula_res="age+sex+site"):
                     name = ATLAS_DF[(ATLAS_DF['ROIabbr'] == k)]['ROIname'].values
                     print(f"{name[0]}: {round(v,4)}")
             """
-            'Left Pallidum': 0.23791969417582098
-            'Right Pallidum': 0.23378581894041026
-            'Left Anterior Insula': -0.15275887098746835
-            'Left Middle Temporal Gyrus': -0.15423021307341456
-            'Right Lingual Gyrus': -0.15907781750228547
-            'Right Superior Occipital Gyrus': -0.1654395752461516
-            'Left Middle Frontal Gyrus': -0.1682084983123802
+            95th percentile  0.050539312178467806
+            Left Pallidum: 0.0842
+            Right Pallidum: 0.0815
+            Left Middle Temporal Gyrus: -0.051
+            Left Anterior Insula: -0.0525
+            Left Frontal Operculum: -0.0529
+            Right Superior Occipital Gyrus: -0.0532
+            Left Middle Frontal Gyrus: -0.0539
             """
+
             dict_CSF = {k:v for k,v in dict_cov.items() if k.endswith("_CSF_Vol")}
             plot_glassbrain_VBM_ROI(dict_GM)
             # 95th percentile  0.148223492151889
 
         if preproc=="sbm":
+            if by_fold: # create dict with {roi_name: mean_cov} for the mean covariances btw folds for each ROI
+                dict_cov = {roi: np.mean([site_dict[roi] for site_dict in dict_cov.values()]) for roi in next(iter(dict_cov.values()))}
+            else: assert np.shape(cov)==(280,)
+            
             # print(dict_cov)
-            # selecting CT ROIs only, as the only measures present both in vertexwise and ROI-wise SBM features are
-            # measures of cortical thickness
+            # for k,v in dict_cov.items():
+            #     # if "thickness" not in k and "area" not in k:
+            #     #     print(k,"  ",v)
             percentile_95 = np.quantile(np.abs(list(dict_cov.values())), 0.95)
             print("95th percentile ", percentile_95)
 
             for k, v in sorted(dict_cov.items(), key=lambda x: x[1], reverse=True):
                 if np.abs(v)>=percentile_95:
                     print(f"{k:<40} {v:>10.4f}")
+
+            quit()
 
             """
             # when we compute the threshold and covariance for CT, area, and subcortical ROIs: 
@@ -1148,18 +1058,175 @@ def forward_maps(preproc="vbm", granularity="roi", formula_res="age+sex+site"):
 
             dict_CT = {k:v for k,v in dict_cov.items() if k.endswith("_thickness")}
             percentile_95_CT = np.quantile(np.abs(list(dict_CT.values())), 0.95)
-            print("\n95th percentile ", percentile_95_CT)
+            print("\n95th percentile CT ", percentile_95_CT)
 
             for k, v in sorted(dict_CT.items(), key=lambda x: x[1], reverse=True):
                 if np.abs(v)>=percentile_95_CT:
                     print(f"{k:<40} {v:>10.4f}")
 
-            create_SBM_plot_from_dict_roi_cov(dict_CT, threshold=percentile_95_CT)
+            create_SBM_plot_from_dict_roi_cov(dict_CT, threshold=percentile_95, by_fold=by_fold)
+    if granularity =="wholebrain":
+        if preproc=="vbm": 
+
+            if (on_test_set and (not os.path.exists(COVARIANCES_VBM_VOXELWISE) or not os.path.exists(COVARIANCES_VBM_VOXELWISE_BY_FOLD))) or \
+                (on_train_set and (not os.path.exists(ROOT+'reports/covariances_fwd_model_VBM_voxelwise_by_fold_on_train_set.npy') \
+                    or not os.path.exists(ROOT+'reports/covariances_fwd_model_VBM_voxelwise_on_train_set.npy'))):
+                all_Xim_trains, all_scores_trains, all_Xim_tests, all_scores_tests = get_fwd_map_vbm_voxelwise(by_fold=by_fold)
+                if by_fold:
+                    cov=[]
+                    for fold_idx in range(len(get_predict_sites_list())):
+                        if on_test_set: cov_fold = compute_covariance(all_Xim_tests[fold_idx], all_scores_tests[fold_idx]) # compute covariance
+                        if on_train_set : cov_fold = compute_covariance(all_Xim_trains[fold_idx], all_scores_trains[fold_idx])
+                        cov_fold = cov_fold.squeeze()
+                        cov_fold = cov_fold.reshape((1,128,128,128))
+                        cov_fold = unpad(cov_fold, (1,121,128,121))
+                        cov_fold = uncrop(cov_fold, (1,121,145,121))
+                        cov_fold = cov_fold.squeeze()
+                        assert cov_fold.shape==(121,145,121)
+                        print(fold_idx, " ",cov_fold.shape)
+                        cov.append(cov_fold)
+                    print(len(cov), np.shape(cov[0]))
+                    if on_test_set: np.save(COVARIANCES_VBM_VOXELWISE_BY_FOLD, cov)
+                    if on_train_set : np.save(ROOT+'reports/covariances_fwd_model_VBM_voxelwise_by_fold_on_train_set.npy', cov)
+
+                else:
+                    if on_test_set: cov = compute_covariance(all_Xim_tests, all_scores_tests) # compute covariance
+                    if on_train_set : cov = compute_covariance(all_Xim_trains, all_scores_trains) # compute covariance
+                    cov = cov.squeeze()
+                    # reshape cov to shape of an image after transforms were applied (as fed to the CNN) 
+                    cov = cov.reshape((1,128,128,128))
+                    # the transforms were : 1. crop 2. pad 3. normalize, therefore here we
+                    # 1. unpad, 2. uncrop (the normalization wouldn't make sense on covariances, since it was computed
+                    # with different std and mean for different LOSO test sites + we're looking at the relative importance of voxels
+                    # , not necessarily the absolute units matching raw images)
+                    cov = unpad(cov, (1,121,128,121))
+                    cov = uncrop(cov, (1,121,145,121))
+                    cov = cov.squeeze()
+                    assert cov.shape==(121,145,121)
+                    print(cov.shape)
+                    if on_test_set: np.save(COVARIANCES_VBM_VOXELWISE, cov)
+                    if on_train_set : np.save(ROOT+'reports/covariances_fwd_model_VBM_voxelwise_on_train_set.npy',cov)
+            else : 
+                if on_test_set: cov= np.load(COVARIANCES_VBM_VOXELWISE_BY_FOLD) if by_fold else np.load(COVARIANCES_VBM_VOXELWISE) 
+                if on_train_set : cov= np.load(ROOT+'reports/covariances_fwd_model_VBM_voxelwise_by_fold_on_train_set.npy') \
+                    if by_fold else np.load(ROOT+'reports/covariances_fwd_model_VBM_voxelwise_on_train_set.npy') 
+
+            if by_fold :
+                cov = np.mean(cov, axis=0) # mean of covariances over folds
+            
+            mask_img = nib.load(BINARY_BRAIN_MASK)
+            mask = mask_img.get_fdata().astype(bool)
+            cov = np.where(mask, cov, 0)
+
+            print("cov shape ",cov.shape)
+            print("cov count not 0:", np.sum(cov != 0))
+
+            new_img = new_img_like(mask_img , cov)
+            if not os.path.exists(IMAGE_VOXELWISE_VBM_FWDMAP_PATH) : nib.save(new_img, IMAGE_VOXELWISE_VBM_FWDMAP_PATH)
+
+            fig = plt.figure(figsize=(20, 10))
+            percentile_99 = np.quantile(np.abs(cov), 0.99)
+            print(" 99th percentile absolute value : ",percentile_99)
+
+            percentile_95 = np.quantile(np.abs(cov), 0.95)
+            print(" 95th percentile absolute value : ",percentile_95)
+
+            percentile_90 = np.quantile(np.abs(cov), 0.90)
+            print(" 90th percentile absolute value : ",percentile_90)
+
+            display = plotting.plot_glass_brain(
+                new_img,
+                display_mode="ortho",
+                colorbar=True,
+                cmap=plt.cm.coolwarm,
+                plot_abs=False ,
+                alpha = 0.6 ,
+                threshold=percentile_99,
+                title="forward map voxelwise VBM",
+                figure = fig)
+
+            cbar = display._cbar  # Access the colorbar object
+            cbar.ax.tick_params(labelsize=20)  # Set the font size for the color bar labels
+            plotting.show() 
+            quit()
+            if not os.path.exists(IMG_PATH_FWD_MAP_PNG_VBM): display.savefig(IMG_PATH_FWD_MAP_PNG_VBM, dpi=300)
+            get_ROI_Neuromorphometrics_from_voxelwiseVBM(percentile_99)
+
+        if preproc=="sbm":
+            if (by_fold and (not os.path.exists(COVARIANCES_SBM_VERTEXWISE_RESHAPED_LH_BY_FOLD) and not os.path.exists(COVARIANCES_SBM_VERTEXWISE_RESHAPED_RH_BY_FOLD))) \
+                or (not by_fold and (not os.path.exists(COVARIANCES_SBM_VERTEXWISE_RESHAPED_LH) and not os.path.exists(COVARIANCES_SBM_VERTEXWISE_RESHAPED_RH))):
+                if on_test_set and (not os.path.exists(COVARIANCES_SBM_VERTEXWISE) or not os.path.exists(COVARIANCES_SBM_VERTEXWISE_BY_FOLD)) \
+                    or on_train_set and (not os.path.exists(ROOT+'reports/covariances_fwd_model_SBM_vertexwise_L2LR_on_train_set.npy') or not \
+                                         os.path.exists(ROOT+'reports/covariances_fwd_model_SBM_vertexwise_L2LR_by_fold_on_train_set.npy')):
+                    all_Xim_trains,all_scores_trains, all_Xim_tests, all_scores_tests = get_fwd_map_sbm_vertexwise_L2LR(by_fold=by_fold)
+                    if not by_fold:
+                        if on_test_set : cov = compute_covariance(all_Xim_tests, all_scores_tests) # compute covariance
+                        if on_train_set : cov = compute_covariance(all_Xim_trains, all_scores_trains) # compute covariance
+                    else:
+                        cov=[]
+                        for fold_idx in range(len(all_Xim_tests)):
+                            print(fold_idx)
+                            if on_test_set :  cov_fold=compute_covariance(all_Xim_tests[fold_idx], all_scores_tests[fold_idx])
+                            if on_train_set : cov_fold=compute_covariance(all_Xim_trains[fold_idx], all_scores_trains[fold_idx])
+                            print("cov shape", np.shape(cov_fold), type(cov_fold))
+                            cov.append(cov_fold)
+                        print(len(cov), np.shape(cov[0]))
+
+                    # add by fold stuff
+                    print("cov shape and type", type(cov),np.shape(cov))
+                    if on_test_set:
+                        np.save(COVARIANCES_SBM_VERTEXWISE_BY_FOLD,cov) if by_fold else np.save(COVARIANCES_SBM_VERTEXWISE, cov.squeeze())
+
+                    if on_train_set:
+                        np.save(ROOT+'reports/covariances_fwd_model_SBM_vertexwise_L2LR_by_fold_on_train_set.npy', cov.squeeze()) if by_fold else \
+                        np.save(ROOT+'reports/covariances_fwd_model_SBM_vertexwise_L2LR_on_train_set.npy', cov.squeeze())
+
+                    print("covariances saved")
+
+                else : 
+                    if on_test_set : cov = np.load(COVARIANCES_SBM_VERTEXWISE_BY_FOLD) if by_fold else np.load(COVARIANCES_SBM_VERTEXWISE)
+                    if on_train_set: cov = np.load("reports/covariances_fwd_model_SBM_vertexwise_L2LR_by_fold_on_train_set.npy") if by_fold \
+                        else np.load("reports/covariances_fwd_model_SBM_vertexwise_L2LR_on_train_set.npy")
+
+                if by_fold: 
+                    cov_lh, cov_rh = reshape_cov_sbm_vertex_by_fold(cov)
+
+                else :
+                    cov_lh, cov_rh = reshape_cov_sbm_vertex(cov)
+                    
+                cov_lh=np.squeeze(cov_lh)
+                cov_rh=np.squeeze(cov_rh)
+
+                if by_fold: 
+                    np.save(COVARIANCES_SBM_VERTEXWISE_RESHAPED_LH_BY_FOLD, cov_lh)
+                    np.save(COVARIANCES_SBM_VERTEXWISE_RESHAPED_RH_BY_FOLD, cov_rh)
+                else: 
+                    np.save(COVARIANCES_SBM_VERTEXWISE_RESHAPED_LH, cov_lh)
+                    np.save(COVARIANCES_SBM_VERTEXWISE_RESHAPED_RH, cov_rh)
+
+            if by_fold:
+                cov_lh = np.load(COVARIANCES_SBM_VERTEXWISE_RESHAPED_LH_BY_FOLD)
+                cov_rh = np.load(COVARIANCES_SBM_VERTEXWISE_RESHAPED_RH_BY_FOLD)
+
+            else:
+                cov_lh = np.load(COVARIANCES_SBM_VERTEXWISE_RESHAPED_LH)
+                cov_rh = np.load(COVARIANCES_SBM_VERTEXWISE_RESHAPED_RH)
+
+            
+            print("cov left hemi shape and type", type(cov_lh),np.shape(cov_lh)) # <class 'numpy.ndarray'> (163842, 3)
+            print("cov right hemi shape and type", type(cov_rh),np.shape(cov_rh)) # <class 'numpy.ndarray'> (163842, 3)
+            get_sbm_vertexwise_plots_and_mean_cov_by_roi(cov_lh, cov_rh, threshold=True)
+            
+                
+        
 
 
 def main():
     # forward_maps(preproc="sbm")
-    forward_maps(granularity="wholebrain", preproc="sbm")
+    forward_maps(granularity="wholebrain", preproc="vbm", by_fold=True)
+    # forward_maps(granularity="roi", preproc="sbm") #, by_fold=True)
+    # forward_maps(granularity="roi", preproc="sbm", by_fold=True)
+    # forward_maps(granularity="roi", preproc="vbm", by_fold=True)
 
 
 if __name__ == "__main__":

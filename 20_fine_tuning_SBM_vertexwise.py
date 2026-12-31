@@ -1,8 +1,40 @@
+"""
+Vertex-wise SBM deep learning classification of BD vs HC: spherical CNN encoder (DiNe convolutions,
+icosahedral order 5, both hemispheres fused) with a classification head, fine-tuned for one LOSO-CV
+test site and one training set size, from an encoder pretrained on OpenBHB with an age-aware
+contrastive loss (--mode TL) or from random initialization (--mode RIDL). Features: cortical thickness,
+curvature and sulcal depth. Optional: validation split for hyperparameter tuning (--use_validation),
+saving of the model weights every n epochs (--save_freq).
+Saves the train/test predictions and metrics; 10 runs are combined into deep ensembles (21, 30).
+
+Paper:     SBM vertex-wise DL (Methods); compared with SBM vertex-wise ML in 21
+Inputs:    surface-lh_data.npy, surface-rh_data.npy, metadata.tsv (data_preparation/create_npyfiles...),
+           dict_splits_test_all_trainset_sizes_N763.pkl (03), pretrained encoder (2022_cambroise_surfaugment)
+Outputs:   <checkpoint_dir>/<encoder name>results_<settings>_site<site>..._results.pkl and .txt
+Run after: 03_create_splits_dict_classif_SBM_vertexwise_N763.py
+
+Usage example (runs read by 21: transfer learning, 10 runs, 9 training set sizes, 12 test sites):
+    NOTE: the results file names contain the settings and the test site, but not the training set size
+    or the run number, so each run and each training set size must have its own --checkpoint_dir
+    (here run<i>N_<j>/, the folder names read by 21), otherwise the result files overwrite each other.
+
+    for i in 1 2 3 4 5 6 7 8 9 10; do
+        for j in 0 1 2 3 4 5 6 7 8; do
+            for site in Baltimore Boston Dallas Detroit Hartford mannheim creteil udine galway pittsburgh grenoble geneve; do
+                python3 20_fine_tuning_SBM_vertexwise.py --mode TL --site "$site" --traindata_size $j \
+                    --checkpoint_dir /neurospin/signatures/2024_petiton_biobd-bsnip-predict-dx/models/SBM_TL/test_pretraining_with_in_img_normalization/run${i}N_${j}
+            done
+        done
+    done
+"""
+
 import numpy as np
 import pickle
 import torch
 import os
 import warnings
+from pathlib import Path
+import pandas as pd
 from tqdm import tqdm
 import torch.nn as nn
 from torch.utils.data import DataLoader
@@ -23,7 +55,7 @@ from deep_learning_sbm.augmentations import Normalize
 MODALITIES = ["surface-lh_data", "surface-rh_data"]
 ROOT = "/neurospin/signatures/2024_petiton_biobd-bsnip-predict-dx/"
 DATA_DIR = ROOT+"data/processed/"
-PRETRAINED_ENCODER = ROOT + "models/SBM_TL/pretrained_model/model_epoch_300_encoder.pth" #1755723336/encoder.pth" #1754614034/encoder.pth" #model_epoch_110_
+PRETRAINED_ENCODER = ROOT + "models/SBM_TL/pretrained_model/model_epoch_300_encoder.pth"
 METRICS = ["thickness", "curv", "sulc"]
 SPLITS_PATH = ROOT+"dict_splits_test_all_trainset_sizes_N763.pkl" 
 
@@ -134,8 +166,7 @@ def evaluate_model(model, loss_fn, loader, device, desc="Evaluating"):
                         if lh_data is not None and rh_data is not None:
                             model_inputs = (lh_data.to(device), rh_data.to(device))
                         else:
-                            print("wrong format")
-                            quit()
+                            raise SystemExit("wrong batch format: surface-lh_data or surface-rh_data missing") # stops the script, like quit()
                     else:
                         model_inputs = inputs.to(device)
                         
@@ -162,8 +193,7 @@ def evaluate_model(model, loss_fn, loader, device, desc="Evaluating"):
             metrics["roc_auc"] = roc_auc_score(y_true, y_pred)
             metrics["balanced_accuracy"] = balanced_accuracy_score(y_true, y_pred > 0)
         else:
-            print("there is an issue: len(np.unique(y_true)) < 2 or np.all(y_pred == y_pred[0])")
-            quit()
+            raise SystemExit("there is an issue: len(np.unique(y_true)) < 2 or np.all(y_pred == y_pred[0])") # stops the script, like quit()
     except Exception as e:
         print(f"Error calculating metrics: {e}")
         metrics["roc_auc"] = 0.0
@@ -188,8 +218,7 @@ def train_epoch(model, optimizer, loss_fn, loader, epoch, device, verbose=True):
                     if lh_data is not None and rh_data is not None:
                         model_inputs = (lh_data.to(device), rh_data.to(device))
                     else:
-                        print("Wrong format")
-                        quit()
+                        raise SystemExit("wrong batch format: surface-lh_data or surface-rh_data missing") # stops the script, like quit()
                 else:
                     model_inputs = inputs.to(device)
                     
@@ -288,52 +317,9 @@ def plot_validation_metrics(val_history, save_path):
     print(f"Validation metrics plot saved to {save_path}")
 
 
-def plot_combined_validation_metrics(val_history, save_path):
-    """
-    Plot both validation metrics on the same plot.
-    
-    Parameters
-    ----------
-    val_history : dict
-        Dictionary containing validation metrics history.
-    save_path : str
-        Path to save the plot.
-    """
-    epochs = range(1, len(val_history['roc_auc']) + 1)
-    
-    plt.figure(figsize=(10, 6))
-    plt.plot(epochs, val_history['roc_auc'], 'b-', label='ROC AUC', linewidth=2, marker='o', markersize=4)
-    plt.plot(epochs, val_history['balanced_accuracy'], 'r-', label='Balanced Accuracy', linewidth=2, marker='s', markersize=4)
-    
-    plt.xlabel('Epoch', fontsize=12)
-    plt.ylabel('Metric Value', fontsize=12)
-    plt.title('Validation Metrics Over Epochs', fontsize=14)
-    plt.grid(True, alpha=0.3)
-    plt.legend(fontsize=11)
-    plt.ylim(0, 1)
-    
-    # Add best values as text
-    best_auc = max(val_history['roc_auc'])
-    best_acc = max(val_history['balanced_accuracy'])
-    best_auc_epoch = val_history['roc_auc'].index(best_auc) + 1
-    best_acc_epoch = val_history['balanced_accuracy'].index(best_acc) + 1
-    
-    plt.text(0.02, 0.98, f'Best ROC AUC: {best_auc:.4f} (Epoch {best_auc_epoch})', 
-             transform=plt.gca().transAxes, fontsize=10, verticalalignment='top',
-             bbox=dict(boxstyle='round', facecolor='lightblue', alpha=0.8))
-    plt.text(0.02, 0.88, f'Best Balanced Acc: {best_acc:.4f} (Epoch {best_acc_epoch})', 
-             transform=plt.gca().transAxes, fontsize=10, verticalalignment='top',
-             bbox=dict(boxstyle='round', facecolor='lightcoral', alpha=0.8))
-    
-    plt.tight_layout()
-    plt.savefig(save_path, dpi=300, bbox_inches='tight')
-    plt.close()
-    print(f"Combined validation metrics plot saved to {save_path}")
-
-
 def main(args):
     """Main fine-tuning function."""
-    args.device = torch.device("cuda" if args.cuda else "cpu")
+    args.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     n_features = len(METRICS)
     args.conv_filters = [int(item) for item in args.conv_filters.split("-")]
     
@@ -358,8 +344,7 @@ def main(args):
         encoder = encoder.to(args.device)
         print("Encoder loaded successfully!")
     else:
-        print("Mode has to be RIDL or TL")
-        quit()
+        raise ValueError("Mode has to be RIDL or TL")
 
     # Create fine-tuning model using encoder backbone
     model=SimCLRFineTunerMinimal(encoder, dropout_rate=args.dropout_rate).to(args.device)
@@ -391,7 +376,6 @@ def main(args):
         print(f"Creating validation split ({args.val_size:.1%} of training data)")
         
         # Load metadata for stratification
-        import pandas as pd
         metadata_path = os.path.join(DATA_DIR, "metadata.tsv")
         metadata = pd.read_csv(metadata_path, sep="\t")
         
@@ -416,7 +400,6 @@ def main(args):
     print(f"Using {len(train_indices)} training samples for StandardScaler fitting only")
     
     # Create transforms
-    #initial_transform, on_the_fly_transforms = --> if using on the fly transforms
     initial_transform, _ = create_transforms_for_biobdbsnip( 
         modalities=MODALITIES,
         data_dir=DATA_DIR,
@@ -449,7 +432,7 @@ def main(args):
         split_key=split_key,
         modalities=MODALITIES,
         batch_size=args.batch_size,
-        transforms= normalizer_transform, #None 
+        transforms= normalizer_transform,
         initial_transform=initial_transform
     )
     
@@ -467,7 +450,7 @@ def main(args):
             modalities=MODALITIES,
             split_dict=val_split_data,
             split_key=f"{split_key}_val",
-            transforms=normalizer_transform ,#None,
+            transforms=normalizer_transform,
             initial_transform=initial_transform
         )
         
@@ -523,6 +506,14 @@ def main(args):
 
         print(f"Epoch {epoch+1} - Train Loss: {mean_loss:.4f}")
 
+        # save the model weights every save_freq epochs, and at the last epoch
+        if args.save_freq and ((epoch + 1) % args.save_freq == 0 or epoch == args.epochs - 1):
+            weights_path = os.path.join(args.checkpoint_dir,
+                                        f"{Path(args.pretrained_encoder).name}{create_filename_from_args(args)}_epoch{epoch+1}.pth")
+            torch.save({"epoch": epoch + 1, "model": model.state_dict(), "optimizer": optimizer.state_dict(),
+                        "scheduler": scheduler.state_dict() if scheduler else None}, weights_path)
+            print(f"Model weights saved to {weights_path}")
+
     # Save validation plots if validation was used
     if args.use_validation and args.save_plots and len(val_history['roc_auc']) > 0:
         base_filename = create_filename_from_args(args)
@@ -530,10 +521,7 @@ def main(args):
         # Save separate plots
         plot_path_separate = os.path.join(args.checkpoint_dir, f"{base_filename}_validation_metrics_separate.png")
         plot_validation_metrics(val_history, plot_path_separate)
-        
-        # # Save combined plot
-        # plot_path_combined = os.path.join(args.checkpoint_dir, f"{base_filename}_validation_metrics.png")
-        # plot_combined_validation_metrics(val_history, plot_path_combined)
+
 
     # Testing
     if loader.test is not None:
@@ -565,7 +553,6 @@ def main(args):
                 
         base_filename = create_filename_from_args(args)
         
-        from pathlib import Path
         encoder_name = Path(args.pretrained_encoder).name
 
         results_path_txt = os.path.join(args.checkpoint_dir, f"{encoder_name}{base_filename}_results.txt")
@@ -631,7 +618,6 @@ if __name__ == "__main__":
     parser.add_argument("--epochs", type=int, default=200, help="Number of epochs")
     parser.add_argument("--learning_rate", type=float, default=1e-4, help="Learning rate")
     parser.add_argument("--weight_decay", type=float, default=5e-5, help="Weight decay")
-    parser.add_argument("--pos_weight", type=float, default=1.584, help="Positive class weight")
     
     # Validation parameters
     parser.add_argument("--use_validation", action="store_true", 
@@ -648,16 +634,14 @@ if __name__ == "__main__":
     parser.add_argument("--step_size", type=int, default=10, help="Learning rate decay step size")
     
     # Saving parameters
-    parser.add_argument("--save_freq", type=int, default=10, help="Save checkpoint frequency")
+    parser.add_argument("--save_freq", type=int, default=None,
+                       help="save the model weights every n epochs and at the last epoch (default: weights are not saved)")
     parser.add_argument("--checkpoint_dir", type=str, default=CHECKPOINT_DIR, 
                        help="Checkpoint directory")
     
     # Data processing
     parser.add_argument("--overwrite_scalers", action="store_true", 
                        help="Overwrite existing scalers")
-    
-    # System parameters
-    parser.add_argument("--cuda", type=bool, default=True, help="Use CUDA")
     
     # Model parameters
     parser.add_argument("--dropout_rate", type=float, default=0.2, 
@@ -666,52 +650,10 @@ if __name__ == "__main__":
                        help="Pretrained encoder pth file")
 
     args = parser.parse_args()
+    # weight of the BD class in the loss: ratio of HC / BD participants in the training set of the current LOSO-CV site
     args.pos_weight = pos_weight_dict[args.site]
     print("traindata_size ", args.traindata_size)
 
-    if not torch.cuda.is_available():
-        args.cuda = False
-        print("CUDA is not available and has been disabled.")
+    if not torch.cuda.is_available(): print("CUDA is not available: running on CPU.")
 
     main(args)
-   
-    """
-    testing for encoder trained without residualization: 
-
-    for site in Baltimore Boston Dallas Detroit Hartford mannheim creteil udine galway pittsburgh grenoble geneve; do
-        python3 20_fine_tuning_SBM_vertexwise.py \
-            --mode TL \
-            --site "$site" \
-            --checkpoint_dir /neurospin/signatures/2024_petiton_biobd-bsnip-predict-dx/models/SBM_TL/test_pretraining_within_img_normalization \
-            --traindata_size 8
-    done
-
-    testing for encoder trained without standardization: 
-
-    for site in Baltimore Boston Dallas Detroit Hartford mannheim creteil udine galway pittsburgh grenoble geneve; do
-        python3 20_fine_tuning_SBM_vertexwise.py \
-            --mode TL \
-            --site "$site" \
-            --checkpoint_dir /neurospin/signatures/2024_petiton_biobd-bsnip-predict-dx/models/SBM_TL/test_pretraining_without_normalization \
-            --traindata_size 8  \
-            --pretrained-encoder /neurospin/signatures/2024_petiton_biobd-bsnip-predict-dx/2022_cambroise_surfaugment/y_aware_no_standardization/ssl_scnns/checkpoints/1757686523/encoder.pth
-    done
-
-    testing for encoder trained without standardization and with residualization age + sex for Kfold (no site res): 
-
-    for i in (1 2 3 4 5 6 7 8 9); do
-        for j in (0 1 2 3 4 5 6 7 8); do
-            for site in Baltimore Boston Dallas Detroit Hartford mannheim creteil udine galway pittsburgh grenoble geneve; do
-                python3 20_fine_tuning_SBM_vertexwise.py \
-                    --mode TL \
-                    --site "$site" \
-                    --checkpoint_dir /neurospin/signatures/2024_petiton_biobd-bsnip-predict-dx/models/SBM_TL/test_pretraining_with_age_and_sex_res_standardization_with_pretraining_scaler/run$i \
-                    --traindata_size $j  \
-                    --pretrained-encoder /neurospin/signatures/2024_petiton_biobd-bsnip-predict-dx/2022_cambroise_surfaugment/y_aware_standardization_res_age_sex_only/ssl_scnns/checkpoints/1757804893/encoder.pth
-            done
-        done
-    done
-
-
-
-    """

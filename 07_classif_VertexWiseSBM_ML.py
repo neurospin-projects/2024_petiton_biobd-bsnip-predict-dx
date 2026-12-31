@@ -1,9 +1,22 @@
+"""
+Vertex-wise SBM classification of BD vs HC with 5 classifiers (SVM-RBF, EN, L2LR, MLP, XGBoost),
+LOSO-CV and 9 training set sizes. Features: cortical thickness, curvature and sulcal depth of both
+hemispheres, downsampled to icosahedral order 5 (10,242 vertices per hemisphere, 61,452 features).
+Features are residualized on site, age and sex, then standardized.
+
+Paper:     Tables S2 to S4, S6, S11 (SBM vertex-wise L2LR), Fig. 1 A1, B2; scores used by the combiner (30)
+Inputs:    surface-lh_data.npy, surface-rh_data.npy, metadata.tsv (data_preparation/create_npyfiles...),
+           dict_splits_test_all_trainset_sizes_N763.pkl (03)
+Outputs:   results_classif/classifSBM/<classifier>_N<size>_SBM_vertexwise_N763.pkl
+Run after: 03_create_splits_dict_classif_SBM_vertexwise_N763.py
+"""
+
 from utils import get_predict_sites_list, get_classifier, get_scores, save_pkl, read_pkl
 
 import numpy as np, gc, pandas as pd
 from sklearn.preprocessing import StandardScaler
 from sklearn.metrics import roc_auc_score, balanced_accuracy_score
-import sys, os
+import sys, os, argparse
 from tqdm import tqdm
 from deep_learning_sbm.data_transforms import create_initial_transforms
 sys.path.append('/neurospin/signatures/temp_sara/')
@@ -17,6 +30,9 @@ SPLITS_DICT_SBM_VERTEXWISE="/neurospin/signatures/2024_petiton_biobd-bsnip-predi
 
 # outputs
 RESULTSFOLDER="/neurospin/signatures/2024_petiton_biobd-bsnip-predict-dx/results_classif/classifSBM/"
+
+TRAIN_SIZES = [75, 150, 200, 300, 400, 450, 500, 600, 700] # training set sizes (N=763 participants)
+CLASSIFIERS = ["svm", "MLP", "EN", "L2LR", "xgboost"]
 
 def get_all_data(verbose=False):
     data_dict = {}
@@ -48,28 +64,23 @@ def get_all_data(verbose=False):
     big_array_lh_rh_flat = big_array_lh_rh.reshape(n_subjects, n_metrics*n_vertices_downsampled)
     if verbose: print(big_array_lh_rh_flat.shape) # (763, 61452) for max train set size
 
-    # create dataframe to have the participant_id corresponding to each numpy array of 3D VBM MRI values
-    data = pd.DataFrame({
-        'participant_id': metadata['participant_id'], 
-        'data': [np.array(row) for row in big_array_lh_rh_flat] 
-    })
-    print(data)
-
-    return data, metadata, big_array_lh_rh_flat
+    # rows of big_array_lh_rh_flat are in the same order as the participants in metadata
+    return metadata, big_array_lh_rh_flat
 
 def load_images(site, data_arr, metadata, datasize = 700, verbose=False):
     """
         site : (str) LOSO-CV site/fold. must be "Baltimore", "Boston", "Dallas",
                  "Detroit", "Hartford", "mannheim", "creteil", "udine", "galway", "pittsburgh", "grenoble", or "geneve".
-        data : (df) pandas dataframe with 2 columns, "participant_id" and "data", where each row contains
-                the participant_id and its corresponding 3D VBM MRI numpy array 
+        data_arr : (np array) vertex-wise SBM features of all participants (n_subjects, 61452),
+                with rows in the same order as metadata
+        metadata : (df) participant_id, age, sex, site and dx of all participants
         datasize : (int) approximate size of the training dataset (it varies depending on the LOSO-CV site as the test set is fixed)
-                must be a value in list [100,175,250,350,400,500,600,700,800]
+                must be a value in list [75, 150, 200, 300, 400, 450, 500, 600, 700]
 
     """
     
     assert site in get_predict_sites_list()," wrong LOSO-CV site name!"
-    list_datasizes = [75, 150, 200, 300, 400, 450, 500, 600, 700]
+    list_datasizes = TRAIN_SIZES
     assert datasize in list_datasizes, "wrong training data size!"
 
     if verbose: print("np.shape metadata",np.shape(metadata))
@@ -116,17 +127,16 @@ def load_images(site, data_arr, metadata, datasize = 700, verbose=False):
 
 
 def classif_vertexwise_SBM(classif="svm", datasize=700, save=False):
-    assert classif in ["svm", "MLP", "EN", "L2LR", "xgboost"]
-    data, metadata, data_arr = get_all_data()
+    assert classif in CLASSIFIERS
+    metadata, data_arr = get_all_data()
     
-    assert datasize in [75, 150, 200, 300, 400, 450, 500, 600, 700], "wrong training dataset size!"
+    assert datasize in TRAIN_SIZES, "wrong training dataset size!"
     
     print("training dataset approximate size :", datasize)
 
     roc_auc_list, bacc_list = [],[] 
     metrics_dict = dict()
     list_sites = get_predict_sites_list()
-    # return ["Baltimore", "Boston", "Dallas", "Detroit", "Hartford", "mannheim", "creteil", "udine", "galway", "pittsburgh", "grenoble", "geneve"]
 
     for site in tqdm(list_sites, desc=f"Processing sites ({classif})"): 
 
@@ -140,9 +150,6 @@ def classif_vertexwise_SBM(classif="svm", datasize=700, save=False):
         
         print(" site : ", site)
        
-        # print("Xtrain",np.shape(X_train), "Xtest",np.shape(X_test))
-        # print("Zres_train",np.shape(Zres_tr), "Zres_test",np.shape(Zres_te))
-        # print("y_train",np.shape(y_train), "y_test",np.shape(y_test))
 
         # get classifier
         classifier = get_classifier(classif)
@@ -158,7 +165,9 @@ def classif_vertexwise_SBM(classif="svm", datasize=700, save=False):
         X_test = scaler_.transform(X_test)
 
         classifier.fit(X_train, y_train)
-        # classifier.fit(tr_,np.random.permutation(y_train))
+        # sanity check (uncomment to use): with randomly permuted training labels, the classifier should
+        # perform at chance level (ROC-AUC around 50%), which confirms there is no information leakage
+        # classifier.fit(X_train, np.random.permutation(y_train))
         y_pred = classifier.predict(X_test)
         y_pred_tr = classifier.predict(X_train)
         
@@ -182,40 +191,30 @@ def classif_vertexwise_SBM(classif="svm", datasize=700, save=False):
 
         print(site, " roc auc : ", round(100*roc_auc,2),"  balanced accuracy :", round(100*bacc,2))
 
-    print("roc auc moyenne entre tous les sites : ",round(np.mean(roc_auc_list)*100,3))
-    print("balanced accuracy moyenne entre tous les sites : ",round(np.mean(bacc_list)*100,3))
+    print("classification model : ", classif)
+    print("mean roc auc over all sites : ",round(np.mean(roc_auc_list)*100,3))
+    print("mean balanced accuracy over all sites : ",round(np.mean(bacc_list)*100,3))
 
     metrics_dict["mean over all sites"] = {"roc_auc": np.mean(roc_auc_list), "balanced-accuracy":np.mean(bacc_list)}
 
-    cpt =0
-    print("classification model : ", classif)
-    for site_ in list_sites:
-        print("site ",site_, " roc_auc ",np.round(100*roc_auc_list[cpt],3), " balanced accuracy :",np.round(100*bacc_list[cpt],3))
-        cpt+=1
-    
     if save:
         results_file = RESULTSFOLDER+classif+"_N"+str(datasize)+"_SBM_vertexwise_N763.pkl"
         print("\nsaving classification results ...")
         save_pkl(metrics_dict, results_file)
 
 
-def main():    
-    classif_vertexwise_SBM(classif="L2LR", datasize=700, save=True)
-    quit()
-    for size in [75, 150, 200, 300, 400, 450, 500, 600, 700]:
-        classif_vertexwise_SBM(classif="xgboost", datasize=size, save=True)
-    quit()
+def main():
+    parser = argparse.ArgumentParser()
+    # training set size and classifier: by default, all training set sizes and all classifiers are run
+    parser.add_argument("--datasize", type=int, choices = TRAIN_SIZES, help="training set size (default: all sizes)")
+    parser.add_argument("--model", type=str, choices = CLASSIFIERS, help="classifier (default: all classifiers)")
+    keyboard_args = parser.parse_args()
 
-    # parser = argparse.ArgumentParser()
-
-    # # choose the size of the training set (Nmax=800) for classification 
-    # parser.add_argument("--datasize", type=int, choices = [75, 150, 200, 300, 400, 450, 500, 600, 700])
-    # # choose the classifier model
-    # parser.add_argument("--model", type=str, choices = ["svm", "MLP","EN","xgboost","L2LR"])
-
-    # keyboard_args = parser.parse_args()
-
-    # classif_voxelwise_VBM(keyboard_args.model, datasize = keyboard_args.datasize)
+    classifiers = [keyboard_args.model] if keyboard_args.model else CLASSIFIERS
+    sizes = [keyboard_args.datasize] if keyboard_args.datasize else TRAIN_SIZES
+    for classif in classifiers:
+        for size in sizes:
+            classif_vertexwise_SBM(classif=classif, datasize=size, save=True)
 
 if __name__ == '__main__':
     main()

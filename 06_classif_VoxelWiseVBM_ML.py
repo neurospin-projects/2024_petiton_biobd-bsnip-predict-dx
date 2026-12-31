@@ -1,3 +1,16 @@
+"""
+Voxel-wise VBM classification of BD vs HC (modulated GM maps, 331,695 voxels in the MNI GM mask)
+with 5 classifiers (SVM-RBF, EN, L2LR, MLP, XGBoost), LOSO-CV and 9 training set sizes.
+Voxels are residualized on site, age and sex, then standardized. Participants and their order
+in each fold are those of the SBM ROI analysis (N=763), so that all feature types are comparable.
+
+Paper:     Tables S2 to S4, S6, S10 (L2LR, SVM-RBF), Fig. 1 A1, B1-B2
+Inputs:    biobd-bsnip_cat12vbm_mwp1-gs-flat.npy, mni_cerebrum-gm-mask_1.5mm.nii.gz,
+           biobd-bsnip_cat12vbm_participants.csv, LOSO-CV splits, SBM ROI EN results (02, meta_model/)
+Outputs:   results_classif/classifVoxelWise/ML/<classifier>_N<size>_VBM_voxelwise_N763.pkl
+Run after: 02_classif_rois.py
+"""
+
 from utils import get_predict_sites_list, get_classifier, get_scores, get_LOSO_CV_splits_N861,\
                 get_participants, save_pkl, read_pkl
 
@@ -15,6 +28,11 @@ DATAFOLDER="/neurospin/signatures/2024_petiton_biobd-bsnip-predict-dx/data/proce
 
 # outputs
 RESULTSFOLDER="/neurospin/signatures/2024_petiton_biobd-bsnip-predict-dx/results_classif/"
+
+TRAIN_SIZES = [75, 150, 200, 300, 400, 450, 500, 600, 700] # training set sizes (N=763 participants)
+CLASSIFIERS = ["svm", "MLP", "EN", "L2LR", "xgboost"]
+# the N=763 training sets are built from the splits of sizes [100, ..., 800], restricted to the N=763 participants
+SIZES_CORRESPONDENCIES = dict(zip(TRAIN_SIZES, [100,175,250,350,400,500,600,700,800]))
 
 def get_all_data(verbose=False):
     all_participants_BIOBDBSNIP = "/neurospin/signatures/psysbox_analyses/202104_biobd-bsnip_cat12vbm_predict-dx/biobd-bsnip_cat12vbm_participants.csv"
@@ -39,7 +57,7 @@ def get_all_data(verbose=False):
 
     return df_Xim_with_participant_names
 
-def load_images(site, df_Xim_with_participant_names, datasize = 800, verbose=False,N763=False):
+def load_images(site, df_Xim_with_participant_names, datasize = 800, verbose=False):
     """
         site : (str) LOSO-CV site/fold. must be "Baltimore", "Boston", "Dallas",
                  "Detroit", "Hartford", "mannheim", "creteil", "udine", "galway", "pittsburgh", "grenoble", or "geneve".
@@ -50,7 +68,7 @@ def load_images(site, df_Xim_with_participant_names, datasize = 800, verbose=Fal
 
     """
     assert site in get_predict_sites_list()," wrong LOSO-CV site name!"
-    if not N763 : assert datasize in [100,175,250,350,400,500,600,700,800], "wrong training data size!"
+    assert datasize in [100,175,250,350,400,500,600,700,800], "wrong training data size!"
 
     # read participants dataframe (contains only participants used in our 
     # experiments that passed the VBM quality checks)
@@ -75,7 +93,7 @@ def load_images(site, df_Xim_with_participant_names, datasize = 800, verbose=Fal
     # reorder voxelwiseVBMdf to have rows in the same order as participants_VBM
     voxelwiseVBMdf = df_Xim_with_participant_names.set_index('participant_id').reindex(participants_VBM["participant_id"].values).copy().reset_index()
 
-    # get training and testing ROI dataframes (contains participant_id + TIV in addition to 330 ROIs)
+    # get training and testing voxel-wise data
     df_tr_ = voxelwiseVBMdf[voxelwiseVBMdf["participant_id"].isin(splits[site+"-"+str(datasize)][0])]
     df_te_ = voxelwiseVBMdf[voxelwiseVBMdf["participant_id"].isin(splits[site+"-"+str(datasize)][1])]
 
@@ -111,10 +129,10 @@ def load_images(site, df_Xim_with_participant_names, datasize = 800, verbose=Fal
                 "participant_ids_te":participant_ids_te}
 
 
-def classif_voxelwise_VBM(classif="svm", datasize=800, save=False, N763=False):
-    assert classif in ["svm", "MLP", "EN", "L2LR", "xgboost"]
+def classif_voxelwise_VBM(classif="svm", datasize=700, save=False):
+    assert classif in CLASSIFIERS
     df_all_data = get_all_data()
-    sizes = [75, 150, 200, 300, 400, 450, 500, 600, 700] if N763 else [100,175,250,350,400,500,600,700,800]
+    sizes = TRAIN_SIZES
     
     assert datasize in sizes,"wrong training dataset size!"
     
@@ -123,42 +141,39 @@ def classif_voxelwise_VBM(classif="svm", datasize=800, save=False, N763=False):
     roc_auc_list, bacc_list = [],[]
     metrics_dict = dict()
 
-    if N763:
-        pathsbm = ROOT+f"results_classif/meta_model/EN_N{sizes.index(datasize)}_Destrieux_SBM_ROI_N763.pkl"
-        sbm = read_pkl(pathsbm)
+    # participants of the SBM ROI analysis (02), to use the same participants, in the same order, in each fold
+    pathsbm = ROOT+f"results_classif/meta_model/EN_N{sizes.index(datasize)}_Destrieux_SBM_ROI_N763.pkl"
+    sbm = read_pkl(pathsbm)
 
     for site in get_predict_sites_list():   
 
         # load images for current site and training dataset size
-        sizes_correspondencies=dict(zip([75, 150, 200, 300, 400, 450, 500, 600, 700],[100,175,250,350,400,500,600,700,800]))
-        if N763: dict_variables = load_images(site, df_all_data, sizes_correspondencies[datasize], N763=N763)
-        else: dict_variables = load_images(site, df_all_data, datasize, N763=N763)
+        dict_variables = load_images(site, df_all_data, SIZES_CORRESPONDENCIES[datasize])
         X_train, X_test = dict_variables["X_train"], dict_variables["X_test"]
         y_train, y_test = dict_variables["y_train"], dict_variables["y_test"]
         Zres_tr, Zres_te = dict_variables["Zres_tr"], dict_variables["Zres_te"]
         participant_ids_tr, participant_ids_te = dict_variables["participant_ids_tr"], dict_variables["participant_ids_te"]
         residualizer = dict_variables["residualizer"] 
 
-        if N763:
-            sbm_ids_te = sbm[site]["participant_ids_te"]
-            sbm_ids_tr = sbm[site]["participant_ids_tr"]
-            # training set
-            id_to_idx_tr = {pid: i for i, pid in enumerate(participant_ids_tr)}
-            reorder_tr = [id_to_idx_tr[pid] for pid in sbm_ids_tr if pid in id_to_idx_tr]
+        sbm_ids_te = sbm[site]["participant_ids_te"]
+        sbm_ids_tr = sbm[site]["participant_ids_tr"]
+        # training set
+        id_to_idx_tr = {pid: i for i, pid in enumerate(participant_ids_tr)}
+        reorder_tr = [id_to_idx_tr[pid] for pid in sbm_ids_tr if pid in id_to_idx_tr]
 
-            X_train = X_train[reorder_tr]
-            y_train = y_train[reorder_tr]
-            Zres_tr = Zres_tr[reorder_tr]
-            participant_ids_tr = [participant_ids_tr[i] for i in reorder_tr]
+        X_train = X_train[reorder_tr]
+        y_train = y_train[reorder_tr]
+        Zres_tr = Zres_tr[reorder_tr]
+        participant_ids_tr = [participant_ids_tr[i] for i in reorder_tr]
 
-            # test set
-            id_to_idx_te = {pid: i for i, pid in enumerate(participant_ids_te)}
-            reorder_te = [id_to_idx_te[pid] for pid in sbm_ids_te if pid in id_to_idx_te]
+        # test set
+        id_to_idx_te = {pid: i for i, pid in enumerate(participant_ids_te)}
+        reorder_te = [id_to_idx_te[pid] for pid in sbm_ids_te if pid in id_to_idx_te]
 
-            X_test = X_test[reorder_te]
-            y_test = y_test[reorder_te]
-            Zres_te = Zres_te[reorder_te]
-            participant_ids_te = [participant_ids_te[i] for i in reorder_te]
+        X_test = X_test[reorder_te]
+        y_test = y_test[reorder_te]
+        Zres_te = Zres_te[reorder_te]
+        participant_ids_te = [participant_ids_te[i] for i in reorder_te]
         
         print(" site : ", site)
        
@@ -180,7 +195,9 @@ def classif_voxelwise_VBM(classif="svm", datasize=800, save=False, N763=False):
         X_test = scaler_.transform(X_test)
 
         classifier.fit(X_train, y_train)
-        # classifier.fit(tr_,np.random.permutation(y_train))
+        # sanity check (uncomment to use): with randomly permuted training labels, the classifier should
+        # perform at chance level (ROC-AUC around 50%), which confirms there is no information leakage
+        # classifier.fit(X_train, np.random.permutation(y_train))
         y_pred = classifier.predict(X_test)
 
         # get classification scores for current classifier
@@ -195,41 +212,31 @@ def classif_voxelwise_VBM(classif="svm", datasize=800, save=False, N763=False):
 
         print(site, " roc auc : ", round(100*roc_auc,2),"  balanced accuracy :", round(100*bacc,2))
 
-    print("roc auc moyenne entre tous les sites : ",round(np.mean(roc_auc_list)*100,3))
-    print("balanced accuracy moyenne entre tous les sites : ",round(np.mean(bacc_list)*100,3))
+    print("classification model : ", classif)
+    print("mean roc auc over all sites : ",round(np.mean(roc_auc_list)*100,3))
+    print("mean balanced accuracy over all sites : ",round(np.mean(bacc_list)*100,3))
 
     metrics_dict["mean over all sites"] = {"roc_auc": np.mean(roc_auc_list), "balanced-accuracy":np.mean(bacc_list)}
 
-    cpt =0
-    print("classification model : ", classif)
-    for site_ in get_predict_sites_list():
-        print("site ",site_, " roc_auc ",np.round(100*roc_auc_list[cpt],3), " balanced accuracy :",np.round(100*bacc_list[cpt],3))
-        cpt+=1
-    
     if save:
-        str_dataset = "N763" if N763 else "N861"
+        str_dataset = "N763"
         results_file = RESULTSFOLDER+f"classifVoxelWise/ML/{classif}_N{datasize}_VBM_voxelwise_{str_dataset}.pkl"
         print("\nsaving classification results ...")
         save_pkl(metrics_dict, results_file)
 
 
 def main(): 
-    # parser = argparse.ArgumentParser()
+    parser = argparse.ArgumentParser()
+    # training set size and classifier: by default, all training set sizes and all classifiers are run
+    parser.add_argument("--datasize", type=int, choices = TRAIN_SIZES, help="training set size (default: all sizes)")
+    parser.add_argument("--model", type=str, choices = CLASSIFIERS, help="classifier (default: all classifiers)")
+    keyboard_args = parser.parse_args()
 
-    # # choose the size of the training set (Nmax=800) for classification 
-    # parser.add_argument("--datasize", type=int, choices = [100,175,250,350,400,500,600,700,800])
-    # # choose the classifier model
-    # parser.add_argument("--model", type=str, choices = ["svm", "MLP","EN","xgboost","L2LR"])
-
-    # keyboard_args = parser.parse_args()
-
-    # classif_voxelwise_VBM(keyboard_args.model, datasize = keyboard_args.datasize, N763=True)
-    classif_voxelwise_VBM("xgboost", datasize = 700, N763=True, save=True)
-    quit()
-
-    for size in [200, 300, 400, 450, 500, 600]: #, 75, 150, 700]:
-        classif_voxelwise_VBM("xgboost", datasize = size, N763=True, save=True)
-    # il manque 150 pr xgboost
+    classifiers = [keyboard_args.model] if keyboard_args.model else CLASSIFIERS
+    sizes = [keyboard_args.datasize] if keyboard_args.datasize else TRAIN_SIZES
+    for classif in classifiers:
+        for size in sizes:
+            classif_voxelwise_VBM(classif, datasize = size, save=True)
 
 
 if __name__ == '__main__':

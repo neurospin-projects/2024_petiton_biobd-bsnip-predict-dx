@@ -1,5 +1,36 @@
+"""
+Voxel-wise VBM deep learning classification of BD vs HC: DenseNet-121 (or AlexNet) trained with LOSO-CV
+for one training set size, with transfer learning from a model pretrained with an age-aware contrastive
+loss on OpenBHB (--transfer), or from random initialization. Inputs are cropped, padded to 128^3 and
+normalized. Each run saves, for each test site, the trained model and its train/test predictions;
+10 runs per setting are combined into deep ensembles in 11.
 
-import os, torch, pickle, subprocess
+Paper:     VBM voxel-wise DL (5-DE TL): Tables S10 to S12, Fig. 1 A1, B1-B2
+Inputs:    modulated GM maps and LOSO-CV splits (deep_learning_vbm/BD_dataset.py), pretrained DenseNet weights
+Outputs:   <checkpoint_dir>/n_<datasize_idx>/ (.pth models, Train/Test .pkl predictions and metrics)
+Run after: none (needs the LOSO-CV splits)
+
+Usage examples:
+    # transfer learning, maximum training set size (datasize_idx 8), only LOSO-CV test site grenoble:
+    python3 10_fine_tuning_VBM_voxelwise.py --transfer --datasize_idx 8 --whichsite grenoble \
+        --checkpoint_dir /neurospin/signatures/2024_petiton_biobd-bsnip-predict-dx/N763_classif_VBM_TL_run1
+
+    # same, for all LOSO-CV test sites, at datasize_idx 1:
+    python3 10_fine_tuning_VBM_voxelwise.py --transfer --datasize_idx 1 \
+        --checkpoint_dir /neurospin/signatures/2024_petiton_biobd-bsnip-predict-dx/N763_classif_VBM_TL_run1
+
+    # test models that were already trained (bash loop over sites and training set sizes):
+    for site in "${sites[@]}"; do
+        for i in {0..8}; do
+            DIR="/neurospin/signatures/2024_petiton_biobd-bsnip-predict-dx/N763_classif_VBM_TL_run5"
+            DIRMODEL="$DIR/n_$i/densenet121_vbm_bipolar_epoch_199_${site}.pth"
+            python3 10_fine_tuning_VBM_voxelwise.py --datasize_idx $i --checkpoint_dir "$DIR" \
+                --model_to_test_path "$DIRMODEL" --whichsite "$site"
+        done
+    done
+"""
+
+import os, torch, pickle
 import numpy as np
 from collections import OrderedDict
 
@@ -24,7 +55,6 @@ from sklearn.metrics import roc_auc_score, balanced_accuracy_score
 # miscellaneous
 from tqdm import tqdm
 from collections import namedtuple
-from copy import deepcopy
 import re
 import argparse
 
@@ -34,10 +64,14 @@ from utils import get_predict_sites_list, create_folder_if_not_exists
 
 #inputs
 ROOT="/neurospin/signatures/2024_petiton_biobd-bsnip-predict-dx/"
+# pretrained on OpenBHB with an age-aware contrastive loss (despite "HCP_IXI" in the file name)
 PRETRAINING_MODEL="/neurospin/signatures/2024_petiton_biobd-bsnip-predict-dx/models/VBM_TL/DenseNet_HCP_IXI_window-0.25_0_epoch_30.pth"
 
 #outputs
 OUTPUT_DIR=ROOT+"testfolder/"
+
+# weight of the BD class in the loss (value taken from an earlier project)
+POS_WEIGHT = 1.584
 
 SetItem = namedtuple("SetItem", ["train", "test"])
 DataItem = namedtuple("DataItem", ["inputs", "outputs", "labels", "indices"])
@@ -100,21 +134,21 @@ def checkpoint(site, model, epoch, outdir, name=None, optimizer=None, scheduler=
 
     Parameters
     ----------
+    site: str
+        the LOSO-CV test site.
     model: Net
         the network model.
     epoch: int
         the epoch index.
-    fold: int
-        the fold index.
     outdir: str
-        the destination directory where a 'model_<fold>_epoch_<epoch>.pth'
+        the destination directory where a '<name>_epoch_<epoch>_<site>.pth'
         file will be generated.
+    name: str
+        the experiment name, used in the file name.
     optimizer: Optimizer, default None
         the network optimizer (save the hyperparameters, etc.).
     scheduler: Scheduler, default None
         the network scheduler.
-    kwargs: dict
-        others parameters to save.
     """
 
     outfile = os.path.join(outdir, name+"_epoch_"+str(epoch)+"_"+site+".pth")
@@ -164,10 +198,11 @@ def get_dataloader(site_, train=False, test=False, **args):
     """ 
     Adapted and simplified from https://github.com/Duplums/SMLvsDL. 
     Parameters : 
-        **args : dictionary of parameters such as 'pb' (scz or bipolar), 'root' (rootpath), and 'batch_size'.
-        train : not required. Change train to = True and uncomment last "if" statement if you want to retrieve the training set.
+        site_ : LOSO-CV test site.
+        train, test : whether to return the training and/or testing DataLoader.
+        **args : dictionary of parameters such as 'batch_size', 'transforms', 'datasize_idx' and 'N763'.
     Aim :
-        Returns the DataLoader objects containing the data for training and testing for tiher the bipolar dataset or schizophrenia dataset.
+        Returns the DataLoader objects containing the training and/or testing data of the bipolar dataset.
     Outputs : 
         SetItem(train=trainloader, test=testloader)
         named tuple called "SetItem" containing two DataLoader objects named "test" and "train"
@@ -306,8 +341,6 @@ def test(model, loss_fn, loader: DataLoader, **args):
     -------
     y : np.ndarray
         Predicted outputs.
-    X : np.ndarray
-        Input data.
     y_true : np.ndarray
         Ground truth labels.
     loss : float
@@ -321,7 +354,7 @@ def test(model, loss_fn, loader: DataLoader, **args):
     pbar = tqdm(total=nb_batches, desc="Testing Mini-Batches", leave=False)
     total_loss = 0.0
 
-    y, y_true, X = [], [], []
+    y, y_true = [], []
     metrics = {}
 
     if args["device"] == "cuda" and not torch.cuda.is_available():
@@ -355,14 +388,10 @@ def test(model, loss_fn, loader: DataLoader, **args):
 
             y.extend(outputs.cpu().numpy())
 
-            if isinstance(inputs, torch.Tensor):
-                X.extend(inputs.cpu().numpy())
-
     pbar.close()
 
     y_pred = np.array(y)
     y_true = np.array(y_true)
-    X = np.array(X)
 
     metrics["roc_auc on test set"] = roc_auc_score(y_true, y_pred)
     metrics["balanced_accuracy on test set"] = balanced_accuracy_score(y_true, y_pred > 0)
@@ -370,13 +399,7 @@ def test(model, loss_fn, loader: DataLoader, **args):
     print(f"ROC AUC on test set: {metrics['roc_auc on test set']:.4f}")
     print(f"Balanced accuracy on test set: {metrics['balanced_accuracy on test set']:.4f}")
 
-    # Ensure checkpoint directory exists
-    saving_dir = args.get('checkpoint_dir')
-    if saving_dir and not os.path.isdir(saving_dir):
-        os.makedirs(saving_dir, exist_ok=True) 
-        print(f"Directory {saving_dir} created.")
-
-    return y_pred, X, y_true, total_loss, metrics
+    return y_pred, y_true, total_loss, metrics
 
 
 def initialize(**args):
@@ -384,7 +407,7 @@ def initialize(**args):
     if args["net"]=="alexnet": model = AlexNet3D_Dropout()
     assert model is not None,"no network type chosen"
 
-    loss = nn.BCEWithLogitsLoss(pos_weight=torch.tensor(1.584, dtype=torch.float32, device=args["device"]))
+    loss = nn.BCEWithLogitsLoss(pos_weight=torch.tensor(POS_WEIGHT, dtype=torch.float32, device=args["device"]))
 
     
     optimizer = torch.optim.Adam(model.parameters(), lr= 1e-4, weight_decay=5e-5)
@@ -397,14 +420,14 @@ def initialize(**args):
 def load_model_from_path(model_to_test_path, **args):
     if args["net"]=="densenet": model = densenet121()
     if args["net"]=="alexnet": model = AlexNet3D_Dropout()
-    loss = nn.BCEWithLogitsLoss(pos_weight=torch.tensor(1.584, dtype=torch.float32, device= args["device"])) 
+    loss = nn.BCEWithLogitsLoss(pos_weight=torch.tensor(POS_WEIGHT, dtype=torch.float32, device= args["device"])) 
     state_dict = get_state_dict(model_to_test_path)
 
+    print("Loading the model ...")
     try :
-        print("Loading the model ...")
         model.load_state_dict(state_dict)
-    except BaseException as e:
-        print('Error while loading the weights: %s' % str(e))
+    except Exception as e:
+        raise RuntimeError(f"Error while loading the weights of {model_to_test_path}: {e}")
     print("... state dictionary loaded.")
     return model,loss
 
@@ -429,13 +452,11 @@ def run(site, nb_epochs_per_saving=10, model_to_test_path = None, **args):
     site : str
         Site name.
     nb_epochs_per_saving : int
-        Number of epochs between checkpoints.
+        Number of epochs between checkpoints (the last epoch is always saved).
     model_to_test_path : str, optional
         Path to a pre-trained model to load for testing only.
     **args : dict
         Additional arguments including:
-        - pb : str ("scz" or "bipolar")
-        - root : str (root path)
         - nb_epochs : int
         - exp_name : str
         - device : torch device
@@ -487,12 +508,6 @@ def run(site, nb_epochs_per_saving=10, model_to_test_path = None, **args):
             model = nn.DataParallel(model)
 
 
-        # Reinitialize optimizer/scheduler states
-        optimizer.load_state_dict(deepcopy(optimizer.state_dict()))
-        model.load_state_dict(deepcopy(model.state_dict()))
-        if scheduler:
-            scheduler.load_state_dict(deepcopy(scheduler.state_dict()))
-
         # Training loop
         for epoch in range(nb_epochs):
             print(f"Epoch {epoch+1}/{nb_epochs}")
@@ -502,15 +517,12 @@ def run(site, nb_epochs_per_saving=10, model_to_test_path = None, **args):
 
             if scheduler:
                 scheduler.step()
-                # print(f'Scheduler lr: {scheduler.get_last_lr()}')
-                # print(f'Optimizer lr: {optimizer.param_groups[0]["lr"]}')
 
-            # Save checkpoint
-            if checkpoint_dir and (epoch % nb_epochs_per_saving == 0 or epoch == nb_epochs - 1) and epoch > 0:
+            # Save checkpoint every nb_epochs_per_saving epochs, and at the last epoch
+            if checkpoint_dir and ((epoch > 0 and epoch % nb_epochs_per_saving == 0) or epoch == nb_epochs - 1):
                 os.makedirs(checkpoint_dir, exist_ok=True)
-                if epoch == nb_epochs - 1 : 
-                    checkpoint(site, model, epoch, checkpoint_dir, args["exp_name"], optimizer)
-                    save_metrics(checkpoint_dir, epoch, train_metrics, site, split="Train", exp_name=args["exp_name"])
+                checkpoint(site, model, epoch, checkpoint_dir, args["exp_name"], optimizer)
+                save_metrics(checkpoint_dir, epoch, train_metrics, site, split="Train", exp_name=args["exp_name"])
 
         torch.cuda.empty_cache()
 
@@ -529,7 +541,7 @@ def run(site, nb_epochs_per_saving=10, model_to_test_path = None, **args):
     if loader.test is not None:
         print("... testing dataloader loaded.")
 
-    y_pred, X, y_true, test_loss, test_metrics = test(model, loss_fn, loader.test, **args)
+    y_pred, y_true, test_loss, test_metrics = test(model, loss_fn, loader.test, **args)
     print('Test set metrics:', test_metrics)
 
     # memory cleanup after testing to speed up the execution (no memory reorganization if there's enough left after one run)
@@ -564,42 +576,15 @@ def run(site, nb_epochs_per_saving=10, model_to_test_path = None, **args):
 
 def main():
     
-    # examples of runs : 
-    # for dataset N763, with transfer learning and transforms, at maximum training set size (datasize_idx 8), results will be saved in N763_classif_VBM_TL_run1 folder,
-    # and the model will run only for LOSO CV test site grenoble:
-    # python3 10_fine_tuning_VBM_voxelwise.py --transforms --transfer --N763 --datasize_idx 8 --checkpoint_dir /neurospin/signatures/2024_petiton_biobd-bsnip-predict-dx/N763_classif_VBM_TL_run1 --whichsite grenoble
-
-    # same thing + to run for all test sites at datasize_idx 1: 
-    # python3 10_fine_tuning_VBM_voxelwise.py --transforms --transfer --N763 --datasize_idx 1 --checkpoint_dir /neurospin/signatures/2024_petiton_biobd-bsnip-predict-dx/N763_classif_VBM_TL_run1 
-   
-    # python3 10_fine_tuning_VBM_voxelwise.py --transforms --transfer --N763 --datasize_idx 0 --checkpoint_dir /neurospin/signatures/2024_petiton_biobd-bsnip-predict-dx/N763_classif_VBM_TL_run2
-    
-    # =================== to run 5 TL models * 12 LOSO CV test sites at all train set sizes ==================
-
-
-    # =================== to test pretrained model ==================
-    # for site in "${sites[@]}"; do
-    #     for i in {0..8}; do
-    #         DIR="/neurospin/signatures/2024_petiton_biobd-bsnip-predict-dx/N763_classif_VBM_TL_run5"
-    #         DIRMODEL="$DIR/n_$i/densenet121_vbm_bipolar_epoch_199_${site}.pth"
-
-    #         python3 10_fine_tuning_VBM_voxelwise.py \
-    #             --transforms --N763 --datasize_idx $i \
-    #             --checkpoint_dir "$DIR" \
-    #             --model_to_test_path "$DIRMODEL" \
-    #             --whichsite "$site"
-    #     done
-    # done
-
-    
     parser = argparse.ArgumentParser()
 
-    parser.add_argument("--transforms", action="store_true", default=True)
     parser.add_argument("--checkpoint_dir", type=str, default=OUTPUT_DIR)
     parser.add_argument("--model_to_test_path", type=str, default=None)
     parser.add_argument("--transfer", action="store_true")
     parser.add_argument("--net", default="densenet", choices=["densenet", "alexnet"])
     parser.add_argument("--nb_epochs", type=int, default=200)
+    parser.add_argument("--nb_epochs_per_saving", type=int, default=None,
+                        help="save a checkpoint every n epochs (default: only the last epoch is saved)")
     parser.add_argument("--batch_size", type=int, default=32)
     parser.add_argument("--exp_name", type=str, default="densenet121_vbm_bipolar")
 
@@ -609,7 +594,6 @@ def main():
                                  "grenoble", "geneve"],
                         help="Run LOSO for a single testing site")
     parser.add_argument("--datasize_idx", type=int, default=8, choices=list(range(9)))
-    parser.add_argument("--N763", action="store_true", default=False)
 
     args = parser.parse_args()
 
@@ -625,13 +609,13 @@ def main():
         "nb_epochs": args.nb_epochs,
         "batch_size": args.batch_size,
         "device": "cuda" if torch.cuda.is_available() else "cpu",
-        "transforms": args.transforms,
+        "transforms": True, # crop, padding and normalization of the input images (required)
         "transfer_path": PRETRAINING_MODEL if args.transfer else None,
         "datasize_idx": args.datasize_idx,
-        "N763":args.N763
+        "N763": True # participants with both VBM and SBM preprocessings
     }
 
-    # Adjust batch size if transfer mode with specific datasize
+    # batch size 64 in transfer mode, except for datasize_idx 2 and 5 (kept at 32 because of memory issues)
     if args.transfer and args.datasize_idx not in [2, 5]:
         config["batch_size"] = 64
 
@@ -641,7 +625,6 @@ def main():
     print(f"Epochs: {config['nb_epochs']}")
     print(f"Transfer path: {config['transfer_path']}")
     print(f"Model architecture: {config['net']}")
-    print(f"N763 = ",config["N763"])
 
     # Determine sites to test
     sites = [args.whichsite] if args.whichsite else get_predict_sites_list()
@@ -652,19 +635,6 @@ def main():
     config["checkpoint_dir"] = os.path.join(args.checkpoint_dir, f"n_{args.datasize_idx}/")
     create_folder_if_not_exists(config["checkpoint_dir"])
     print(f"Checkpoint dir: {config['checkpoint_dir']}")
-
-    # Avoid overwriting existing results
-    # results_file = os.path.join(config["checkpoint_dir"],
-    #                             f"Test_{sites[0]}_{args.exp_name}_epoch{args.nb_epochs-1}.pkl")
-    # counter = 1
-    # while os.path.exists(results_file):
-    #     print(f"{results_file} exists.\nCreating new folder ...")
-    #     config["checkpoint_dir"] = f"{config['checkpoint_dir']}_{counter}"
-    #     create_folder_if_not_exists(config["checkpoint_dir"])
-    #     print(f"New checkpoint dir: {config['checkpoint_dir']}")
-    #     results_file = os.path.join(config["checkpoint_dir"],
-    #                                 f"Test_{sites[0]}_{args.exp_name}_epoch{args.nb_epochs-1}.pkl")
-    #     counter += 1
 
     # Run experiments
     print(f"Sites to run: {sites}")
@@ -679,18 +649,12 @@ def main():
                 sites = [site]
 
     for site in sites:
-        results_test = run(site=site, model_to_test_path=args.model_to_test_path, **config)
+        nb_epochs_per_saving = args.nb_epochs_per_saving if args.nb_epochs_per_saving else args.nb_epochs
+        results_test = run(site=site, nb_epochs_per_saving=nb_epochs_per_saving, model_to_test_path=args.model_to_test_path, **config)
         site_results.append({"site": site, "values": results_test})
         print(f"ROC AUC for site {site}: {results_test['metrics']['roc_auc on test set']}")
 
     print("All site results:\n", site_results)
-
-    """
-    # test this at some point
-
-
-
-    """
 
 if __name__ == '__main__':
     main()

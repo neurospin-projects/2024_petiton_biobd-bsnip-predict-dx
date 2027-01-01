@@ -1,15 +1,23 @@
-import numpy as np, pandas as pd
-from utils import read_pkl, get_predict_sites_list, get_scores_pipeline, save_pkl
-import torch, torch.nn as nn, torch.optim as optim
+"""
+Compares the test set probabilities of the 4 classifiers (VBM ROI, VBM voxel-wise, SBM ROI, SBM vertex-wise), trained
+with the largest training set (N=700), on the participants where two classifiers disagree (exactly one is correct):
+log likelihood ratio (LLR) and mean confidence ratio (MCR) for each pair. The VBM voxel-wise 5-DE scores are converted
+to probabilities with Platt scaling fitted on the training set.
+Optional (run_extras): VBM ROI vs VBM voxel-wise with or without calibration, with Brier scores, and VBM ROI vs SBM ROI.
+
+Paper:     Table S14
+Inputs:    results_classif/meta_model/ (VBM ROI and SBM ROI scores), VBM voxel-wise 5-DE scores (11),
+           results_classif/classifSBM/ (SBM vertex-wise scores), read with classification_scores_for_combined_model_fetchers.py
+Outputs:   llr_matrix.png (LLR sum for each pair, in the working directory); LLR and MCR printed for each pair
+Run after: 02_classif_rois.py, 07_classif_VertexWiseSBM_ML.py, 11_deep_ensemble_VBM.py
+"""
+
+import numpy as np
+from utils import get_predict_sites_list
+import torch
 from sklearn.linear_model import LogisticRegression
-from sklearn.metrics import roc_auc_score
 import matplotlib.pyplot as plt
-from sklearn.model_selection import GridSearchCV
-from sklearn.preprocessing import StandardScaler
-import seaborn as sns
-from matplotlib.lines import Line2D
 from sklearn.metrics import brier_score_loss
-from sklearn.calibration import calibration_curve
 from classification_scores_for_combined_model_fetchers import get_vbm_voxelwise_scores, \
     get_vbm_roi_scores_and_probas, get_sbm_roi_scores_and_probas, get_sbm_vertexwise_scores_machine_learning
 
@@ -72,7 +80,7 @@ def LLR(all_roi_probas_clf1, all_roi_probas_clf2, ytrue):
 
     print("Mean LLR (correct vs wrong):", np.mean(llr_subjects))
     print("LLR sum:", llr_sum)
-    print("Mean ratio (exp(LLR mean)):", round(np.mean(ratio_all_subjects),2), \
+    print("MCR, mean confidence ratio (mean of exp(LLR)):", round(np.mean(ratio_all_subjects),2), \
           "(in average, how many times more confident is the correct classifier compared to the incorrect one?)",\
             " corresponding std ", round(np.std(ratio_all_subjects),2))
 
@@ -80,6 +88,16 @@ def LLR(all_roi_probas_clf1, all_roi_probas_clf2, ytrue):
 
     return llr_subjects, llr_sum, ratio_all_subjects
 
+
+
+def platt_scaling(scores_tr, y_tr, scores_te):
+    """ Platt scaling: converts the test set scores into probabilities with a logistic regression fitted on the
+    training set scores. C is set to 0.0001 for a strong regularization, as only training set data is available
+    to fit the regression (no validation set)."""
+    platt = LogisticRegression(C=0.0001, max_iter=1000)
+    platt.fit(scores_tr.reshape(-1,1), y_tr)
+    probas_te = platt.predict_proba(scores_te.reshape(-1,1))[:,1]  # probabilities
+    return probas_te.squeeze()
 
 
 def VBM_roi_vs_VBM_voxelwise(calibration=True, verbose=False):
@@ -91,11 +109,11 @@ def VBM_roi_vs_VBM_voxelwise(calibration=True, verbose=False):
 
     ytrue_all=[]
     for site in sites:
-        # get probabilities ROI test set
+        # get probabilities ROI test set (8: largest training set, N=700)
         _, _, _, probas_vbm_roi_te ,y_true_tr, y_true_te, _ = \
             get_vbm_roi_scores_and_probas(site, 8)
         
-        # get probabilities voxel-wise test set
+        # get scores voxel-wise test set (8: largest training set, N=700; 0: first of the 252 5-DE combinations)
         ypred_voxelwise_vbm_tr, ypred_voxelwise_vbm_te, _ = \
             get_vbm_voxelwise_scores(site, 8, 0)
 
@@ -107,14 +125,7 @@ def VBM_roi_vs_VBM_voxelwise(calibration=True, verbose=False):
 
         # calibration 
         if calibration:
-            # ==== Platt scaling ====
-            # we set C to 0.0001 to have higher regularization as we only have training set data to fit the 
-            # regression (no validation set)
-            platt = LogisticRegression(C=0.0001, max_iter=1000)
-            platt.fit(ypred_voxelwise_vbm_tr.reshape(-1,1), y_true_tr)
-            logits_test_reshaped = ypred_voxelwise_vbm_te.reshape(-1,1)
-            probas_vbm_voxelwise = platt.predict_proba(logits_test_reshaped)[:,1]  # probabilities
-            probas_vbm_voxelwise_te=probas_vbm_voxelwise.squeeze()
+            probas_vbm_voxelwise_te = platt_scaling(ypred_voxelwise_vbm_tr, y_true_tr, ypred_voxelwise_vbm_te)
 
         else: probas_vbm_voxelwise_te = torch.sigmoid(dl_scores_test_tensor).numpy()  # shape: (n_samples,)
 
@@ -134,16 +145,6 @@ def VBM_roi_vs_VBM_voxelwise(calibration=True, verbose=False):
 
     print("Brier DL:", brier_score_loss(ytrue_all, all_voxelwise_ypred))
     print("Brier SVM:", brier_score_loss(ytrue_all, all_roi_ypred))
-
-    # Calibration curve (fraction of positives vs mean predicted prob)
-    # to get an idea of the distribution of the predictions per bins
-    # see https://scikit-learn.org/stable/modules/calibration.html 
-    # prob_true_dl, prob_pred_dl = calibration_curve(ytrue_all, all_voxelwise_ypred, n_bins=10)
-    # print("prob_true_dl",prob_true_dl)
-    # print("prob_pred_dl",prob_pred_dl)
-    # prob_true_svm, prob_pred_svm = calibration_curve(ytrue_all, all_roi_ypred, n_bins=10)
-    # print("prob_true_svm",prob_true_svm)
-    # print("prob_pred_svm",prob_pred_svm)
 
 
 def VBM_roi_vs_SBM_roi():
@@ -183,20 +184,14 @@ def compute_all_pairwise_LLR():
     ytrue_all = []
 
     for site in sites:
+        # 8: largest training set (N=700); 0: first of the 252 5-DE combinations of the VBM voxel-wise models
         _, _, _, probas_vbm_roi_te, y_true_tr, y_true_te, _ = get_vbm_roi_scores_and_probas(site, 8)
         ypred_voxelwise_vbm_tr, ypred_voxelwise_vbm_te, _ = get_vbm_voxelwise_scores(site, 8, 0)
         _, _, _, probas_sbm_roi_te, _, sbm_y_te, _, _, _ = get_sbm_roi_scores_and_probas(site, 8)
         _, _, _, probas_svx_te, _, _, _ = get_sbm_vertexwise_scores_machine_learning(site, 8, model="L2LR")
 
-        # calibration 
-        # ==== Platt scaling ====
-        # we set C to 0.0001 to have higher regularization as we only have training set data to fit the 
-        # regression (no validation set)
-        platt = LogisticRegression(C=0.0001, max_iter=1000)
-        platt.fit(ypred_voxelwise_vbm_tr.reshape(-1,1), y_true_tr)
-        logits_test_reshaped = ypred_voxelwise_vbm_te.reshape(-1,1)
-        probas_vbm_voxelwise = platt.predict_proba(logits_test_reshaped)[:,1]  # probabilities
-        probas_vbm_voxelwise_te = probas_vbm_voxelwise.squeeze()
+        # calibration of the VBM voxel-wise scores
+        probas_vbm_voxelwise_te = platt_scaling(ypred_voxelwise_vbm_tr, y_true_tr, ypred_voxelwise_vbm_te)
         assert np.shape(probas_vbm_roi_te)==np.shape(probas_vbm_voxelwise_te)
 
         assert list(y_true_te) == list(sbm_y_te)
@@ -223,9 +218,6 @@ def compute_all_pairwise_LLR():
     for i in range(n):
         for j in range(i+1, n):
             llr_subjects, llr_sum, _ = LLR(clfs[i], clfs[j], ytrue)
-            llr_clipped = np.clip(llr_subjects, -5, 5)
-            # matrix[i, j] = np.mean(llr_clipped)
-            # matrix[j, i] = np.mean(llr_clipped)
             matrix[i, j] = llr_sum
             matrix[j, i] = llr_sum
 
@@ -255,11 +247,12 @@ def compute_all_pairwise_LLR():
     plt.show()
 
 
-def main():
+def main(run_extras=False):
     compute_all_pairwise_LLR()
 
-    # VBM_roi_vs_VBM_voxelwise(calibration=True)
-    # VBM_roi_vs_SBM_roi()
+    if run_extras:
+        VBM_roi_vs_VBM_voxelwise(calibration=True)
+        VBM_roi_vs_SBM_roi()
 
 
 if __name__ == "__main__":

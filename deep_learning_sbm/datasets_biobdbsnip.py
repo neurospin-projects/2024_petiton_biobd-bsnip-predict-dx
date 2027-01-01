@@ -1,3 +1,10 @@
+"""
+Dataset, data manager and train/test data loaders for the BIOBD-BSNIP SBM vertex-wise data (left and right
+hemisphere .npy files and metadata.tsv from data_preparation/create_npyfiles_BIOBDBSNIP_SBM_DL_freesurfer.py).
+validate_data_compatibility checks that the data files and the metadata match (run this file directly).
+Used by 20_fine_tuning_SBM_vertexwise.py, 50_forward_maps.py and fwd_maps_utils.py.
+"""
+
 import os
 import torch
 import numpy as np
@@ -40,9 +47,11 @@ class ClassificationDataset(Dataset):
             print("Applying initial transforms (downsampling + axis swapping)...")
             self.data = {}
             for mod, d in data_dict.items():
-                print(f"Applying initial transform to {mod}: {d.shape} -> ", end="")
+                print(f"Applying initial transform to {mod}: {d.shape} --> ", end="")
                 # Apply initial transform to full data, then subset
                 transformed_data = initial_transform(d)  # (n_subjects, n_metrics, n_vertices_downsampled)
+
+
                 self.data[mod] = transformed_data[indices]  # Subset to split indices
                 print(f"{self.data[mod].shape}")
         else:
@@ -55,7 +64,6 @@ class ClassificationDataset(Dataset):
         
         print(f"Dataset initialized with {len(self.labels)} samples")
         print(f"Label distribution: {np.bincount(self.labels)}") # index 0 : count of zeros, index 1: count of ones
-        # print(f"N_HC/N_BD: {round(np.bincount(self.labels)[0]/np.bincount(self.labels)[1],3)}") # ratio number of healthy controls/ nb of BD subjects in train set
 
     def __getitem__(self, idx):
         """
@@ -311,7 +319,7 @@ def validate_data_compatibility(data_dir=DATA_DIR, modalities=None):
         results["metadata"] = {"exists": False}
         print("Metadata file not found!")
     
-    # Check data files
+    # checking data files
     for mod in modalities:
         data_path = os.path.join(data_dir, f"{mod}.npy")
         if os.path.exists(data_path):
@@ -331,7 +339,34 @@ def validate_data_compatibility(data_dir=DATA_DIR, modalities=None):
             results[mod] = {"exists": False}
             print(f"{mod}: File not found!")
     
-    # Check shape compatibility
+    print("checking mean and std for each site of npy files data (lh and rh data)")
+    if results["metadata"]["exists"] and "site" in metadata.columns:
+        print("\nSite-specific data statistics:")
+        for mod in modalities:
+            if results[mod]["exists"] and "error" not in results[mod]:
+                print(f"\n{mod}:")
+                data = np.load(os.path.join(data_dir, f"{mod}.npy"))
+                
+                site_stats = {}
+                for site in metadata["site"].unique():
+                    site_mask = metadata["site"] == site
+                    site_data = data[site_mask]
+                    site_stats[site] = {
+                        'mean': site_data.mean(),
+                        'std': site_data.std(),
+                        'n': site_mask.sum()
+                    }
+                
+                # Print LOSO comparison for each site
+                for test_site in metadata["site"].unique():
+                    train_sites = [s for s in site_stats.keys() if s != test_site]
+                    train_means = [site_stats[s]['mean'] for s in train_sites]
+                    train_stds = [site_stats[s]['std'] for s in train_sites]
+                    
+                    print(f"  LOSO {test_site}: Test Mean={site_stats[test_site]['mean']:.3f}, Train Mean={np.mean(train_means):.3f}")
+                    print(f"                    Test Std={site_stats[test_site]['std']:.3f}, Train Std={np.mean(train_stds):.3f}")
+        
+    # checking shape compatibility
     if len(shapes) > 1:
         first_shape = list(shapes.values())[0]
         compatible = all(shape[0] == first_shape[0] for shape in shapes.values())

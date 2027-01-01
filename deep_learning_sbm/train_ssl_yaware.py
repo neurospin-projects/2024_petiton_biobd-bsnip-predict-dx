@@ -1,3 +1,21 @@
+"""
+Self-supervised pretraining of the SBM spherical CNN encoder on OpenBHB, with SimCLR and an age-aware (y-aware)
+contrastive loss. The encoder saved here is the one fine-tuned in 20_fine_tuning_SBM_vertexwise.py (--mode TL).
+
+Adapted from experiments/train_ssl.py of https://github.com/neurospin-projects/2022_cambroise_surfaugment
+(C. Ambroise, V. Frouin, B. Dufumier, E. Duchesnay and A. Grigis, MixUp brain-cortical augmentations in
+self-supervised learning, Machine Learning in Clinical Neuroimaging (MLCN) 2023). Changes:
+  - the SimCLR NT-Xent loss is replaced by the y-aware loss (GeneralizedSupervisedNTXenLoss,
+    yaware_loss_for_pretraining.py), computed on the two projections and the participants' age;
+    new argument --sigma_yaware (width of the age kernel)
+  - the encoder weights are also saved at each checkpoint (model_epoch_<epoch>_encoder.pth)
+  - torch.cuda.amp.autocast is replaced by torch.amp.autocast, so that the script also runs on CPU
+  - two surface augmentations are called with named arguments, including the icosahedron order (newer surfify version)
+  - the imports point to the files of this folder (models.py, datasets_openbhb.py, yaware_loss_for_pretraining.py)
+  - a few prints and commented-out lines are removed
+Run from the repository root: python deep_learning_sbm/train_ssl_yaware.py --datadir <OpenBHB ico5 folder> --outdir <output folder> ...
+"""
+
 import argparse
 import json
 import os
@@ -22,18 +40,10 @@ from surfify.models import SphericalHemiFusionEncoder
 from surfify.augmentation import SurfCutOut, SurfBlur, SurfNoise, interval, multichannel_augmentation
 from surfify.utils import setup_logging, icosahedron, downsample_data, downsample, min_depth_to_get_n_neighbors
 
-from datasets import DataManager, DataLoaderWithBatchAugmentation
+from datasets_openbhb import DataManager, DataLoaderWithBatchAugmentation
 from augmentations import Normalize, HemiMixUp, GroupMixUp, Reshape, Transformer
-from new_ssl_models import simCLR
-from yaware_loss import GeneralizedSupervisedNTXenLoss
-
-"""
-Same as train_ssl.py with added yaware_loss instead of the usual SimCLR NT-Xent loss.
-
-train_ssl.py can be found here: https://github.com/neurospin-projects/2022_cambroise_surfaugment/tree/master 
-C. Ambroise, V. Frouin, B. Dufumier, E. Duchesnay and A. Grigis, 
-MixUp brain-cortical augmentations in self-supervised learning, Machine Learning in Clinical Neuroimaging (MLCN) 2023.
-"""
+from models import simCLR
+from yaware_loss_for_pretraining import GeneralizedSupervisedNTXenLoss
 
 parser = argparse.ArgumentParser(description="Train SCNN in a self-supervised manner using SimCLR.")
 parser.add_argument(

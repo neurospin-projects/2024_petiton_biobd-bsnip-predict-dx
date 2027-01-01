@@ -1,3 +1,14 @@
+"""
+Transforms applied to the BIOBD-BSNIP SBM vertex-wise data before deep learning:
+  - create_initial_transforms: downsampling of the surface data from icosahedron order 7 to order 5, and swap
+    of the vertex and feature axes. It reproduces the downsampling of experiments/evaluate_representations.py of
+    https://github.com/neurospin-projects/2022_cambroise_surfaugment
+    (C. Ambroise, V. Frouin, B. Dufumier, E. Duchesnay and A. Grigis, MixUp brain-cortical augmentations in
+    self-supervised learning, Machine Learning in Clinical Neuroimaging (MLCN) 2023).
+  - create_transforms_for_biobdbsnip: initial transform, and StandardScalers fitted on the training set.
+Used by 07_classif_VertexWiseSBM_ML.py, 20_fine_tuning_SBM_vertexwise.py, 50_forward_maps.py and fwd_maps_utils.py.
+"""
+
 import numpy as np
 import torch
 from sklearn.preprocessing import StandardScaler
@@ -5,14 +16,6 @@ from surfify.utils import icosahedron, downsample_data, downsample
 import joblib
 import os
 from .augmentations import Normalize, Reshape, Transformer
-
-ROOT = "/neurospin/signatures/2024_petiton_biobd-bsnip-predict-dx/2022_cambroise_surfaugment/"
-
-"""
-Adapted from https://github.com/neurospin-projects/2022_cambroise_surfaugment/tree/master 
-C. Ambroise, V. Frouin, B. Dufumier, E. Duchesnay and A. Grigis, 
-MixUp brain-cortical augmentations in self-supervised learning, Machine Learning in Clinical Neuroimaging (MLCN) 2023.
-"""
 
 def create_initial_transforms(ico_order=5):
     """
@@ -33,10 +36,6 @@ def create_initial_transforms(ico_order=5):
     
     return transform_func
 
-def files_are_equal(path1, path2):
-    with open(path1, "rb") as f1, open(path2, "rb") as f2:
-        return f1.read() == f2.read()
-    
 def create_train_only_scaler(modalities, data_dir, train_indices, initial_transform, 
                            ico_order=5, metrics=None, overwrite=False):
     """
@@ -65,19 +64,9 @@ def create_train_only_scaler(modalities, data_dir, train_indices, initial_transf
         Dictionary mapping modality names to fitted StandardScaler objects.
     """
     metrics = metrics if metrics is not None else ['thickness', 'curv', 'sulc']
-    ico_verts, _ = icosahedron(ico_order)
-    input_shape = (len(metrics), len(ico_verts))
-    
     scalers = {}
     
     for mod in modalities:
-
-        # to make sure that the initial transforms applied are the same: 
-        # I generated the transforms using the datamanager and transforms from corentin's code on biobd bsnip and compare them to those here 
-        # they are the same (prints True)
-        # scaler_path_from_corentin_code = f"/neurospin/signatures/2024_petiton_biobd-bsnip-predict-dx/2022_cambroise_surfaugment/experiments/biobdbsnip/{mod}_scaler.save"
-        # print("scaler path",scaler_path_from_corentin_code)
-        # print(files_are_equal(scaler_path_from_corentin_code, os.path.join(data_dir, f"{mod}_scaler.save")))
 
         scaler_path = os.path.join(data_dir, f"{mod}_scaler.save")
         
@@ -167,8 +156,7 @@ def create_transforms_for_biobdbsnip(modalities, data_dir, ico_order=5,
             overwrite=overwrite
         )
     else:
-        print("train_indices not provided, StandardScaler cannot be fitted on all data")
-        quit()
+        raise ValueError("train_indices not provided: the StandardScalers are fitted on the training data only")
     
     # Create on-the-fly transform pipelines using the fitted scalers
     on_the_fly_transforms = {}
@@ -233,19 +221,3 @@ def create_transforms_for_biobdbsnip(modalities, data_dir, ico_order=5,
     
     print("Transform pipelines ready!")
     return initial_transform, on_the_fly_transforms
-
-
-def create_ssl_compatible_transforms(modalities, data_dir, ico_order=5, 
-                                   metrics=None, fit_scalers=True, overwrite=False,
-                                   train_indices=None):
-    if not fit_scalers:
-        print("Warning: fit_scalers=False, scalers may not be fitted properly")
-    
-    return create_transforms_for_biobdbsnip(
-        modalities=modalities,
-        data_dir=data_dir,
-        ico_order=ico_order,
-        metrics=metrics,
-        train_indices=train_indices,
-        overwrite=overwrite
-    )

@@ -1,3 +1,9 @@
+"""
+Adapted from experiments/augmentations.py of https://github.com/neurospin-projects/2022_cambroise_surfaugment
+(C. Ambroise, V. Frouin, B. Dufumier, E. Duchesnay and A. Grigis, MixUp brain-cortical augmentations in
+self-supervised learning, Machine Learning in Clinical Neuroimaging (MLCN) 2023). Changes: the Transform named tuple is defined at module level instead of as a class attribute,
+and transformed data can be a numpy array or a torch tensor (newer surfify version).
+"""
 import numpy as np
 import torch
 from collections import namedtuple
@@ -7,11 +13,6 @@ from collections import namedtuple
 
 Transform = namedtuple("Transform", ["transform", "probability", "randomize_per_channel"])
 
-"""
-From https://github.com/neurospin-projects/2022_cambroise_surfaugment/tree/master 
-C. Ambroise, V. Frouin, B. Dufumier, E. Duchesnay and A. Grigis, 
-MixUp brain-cortical augmentations in self-supervised learning, Machine Learning in Clinical Neuroimaging (MLCN) 2023.
-"""
 
 class Transformer(BaseTransformer):
     """ Class that can be used to register a sequence of transformations.

@@ -1,213 +1,120 @@
-from utils import get_predict_sites_list, read_pkl
+"""
+Builds the 5-model deep ensembles (5-DE) of the VBM voxel-wise DenseNets trained in 10: for each training
+set size and LOSO-CV test site, averages the predictions of each of the 252 combinations of 5 of the
+10 runs, and computes their ROC-AUC and balanced accuracy. Done for transfer learning (TL) and randomly
+initialized (RIDL) models, on the training and test sets.
+
+Paper:     VBM voxel-wise DL (5-DE TL): Tables S10 to S12, Fig. 1 A1, B1-B2; scores used by the combiner (30)
+Inputs:    results of 10 (N763_classif_VBM_TL_run<i>/n_<j>/, N763_classif_VBM_RIDL_run<i>/n_<j>/)
+Outputs:   reports/combined_model/<train or test>_<TL or RIDL>_VBM_763.pkl
+Run after: 10_fine_tuning_VBM_voxelwise.py
+"""
+
+import itertools
 import numpy as np, pandas as pd
 from sklearn.metrics import roc_auc_score, balanced_accuracy_score
-from itertools import combinations
-import pickle, os
+from utils import read_pkl, get_predict_sites_list, save_pkl
+
+# inputs
+ROOT="/neurospin/signatures/2024_petiton_biobd-bsnip-predict-dx/"
+PATHS_VBM_763_VOXELWISE_TL=[ROOT+f"N763_classif_VBM_TL_run{i}" for i in range(1,11)]
+PATHS_VBM_763_VOXELWISE_RIDL=[ROOT+f"N763_classif_VBM_RIDL_run{i}" for i in range(1,11)]
+
+# outputs
+RESULTS_DIR_COMBINED_MODEL=ROOT+"reports/combined_model/"
 
 
-ROOT = "/neurospin/signatures/2024_petiton_biobd-bsnip-predict-dx/"
-RESULTSFOLDER=ROOT+"results_classif/classifVoxelWise/"
-TLPATH=RESULTSFOLDER+"TL/deep_ensemble/"
-RIDLPATH=RESULTSFOLDER+"RIDL/deep_ensemble/"
-
-def save_pkl(dict_or_array, file_path):
-    with open(file_path, 'wb') as file:
-        pickle.dump(dict_or_array, file)
-    print(f'Item saved to {file_path}')
-
-def get_mean(list_models= [1,2,3,4,5,6,7,8,9,10], transfer=False, metric = "roc_auc", \
-             verbose=False, test = True, train=False, model ="densenet"):
+def get_5DE_VBM_voxelwise_763(train=False, test=True, verbose=False, save=False, mode="TL"):
     """
-    Parameters : 
-        transfer (bool) : whether to get the 10-ensemble values for transfer learning models or randomly initialized models.
-        metric (string) : either 'roc_auc' or 'balanced_accuracy' : what metric to print when verbose = True
-        verbose (bool) : whether to call the print() when running the function
-    Aim :
-        get the mean of the predictions on the testing set over 10 transfer or randomnly-initialized densenets.
+    saves pandas dataframe with keys train_idx (0 to 8), site, comb_idx, roc_auc, and mean_ypred
+    additionnaly returns the mean ROC-AUC values across all sites and combinations for each train set size
     """
-    assert not (test and train), "you must choose either train or test predictions"
-    assert not (model=="alexnet" and transfer), "alexnet has not been trained for TL task"
-    assert metric in ["roc_auc" , "balanced_accuracy"], "Metric must be 'roc_auc' or 'balanced_accuracy'."
+    assert train or test and not (train and test),"train or test has to be True, but both cannot be True"
+    assert mode in ["TL","RIDL"]
     
-    all_ypred_by_densenet = {
-            "site": [],
-            "y_pred": [],
-            "y_true": [],
-            "densenet_nb": [],
-            metric: []
-        }
-    
-    for nb in list_models:
-        # if verbose: print(model," nb ",nb)
-        meanauc = []
-        
-        for site in get_predict_sites_list():
-            if transfer: path = TLPATH+ model+str(nb)
-            else : path = RIDLPATH+ model+str(nb)
-            
-            if model=="densenet":
-                if test: filename = "/Test_"+site+"_densenet121_vbm_bipolar_epoch199.pkl"
-                if train : filename = "/Train_"+site+"_densenet121_vbm_bipolar_epoch199.pkl"
-            if model == "alexnet": 
-                if test : filename = "/Test_"+site+"_alexnet_vbm_bipolar_epoch199.pkl"
-                if train: 
-                    print("training set metrics not saved for alexnet")
-                    quit()
+    list_sites=get_predict_sites_list()
+    final_results_all_combinations = {tr_idx: {site: {} for site in list_sites} for tr_idx in range(9)}
+    final_results={tr_idx:{s:{"preds": [], "ytrue": []} for s in list_sites} for tr_idx in range(9)}
+    path = PATHS_VBM_763_VOXELWISE_TL if mode=="TL" else PATHS_VBM_763_VOXELWISE_RIDL
+    # get predictions from 10 runs
+    for run, path_current_run in enumerate(path):
+        print("Run", run, "path:", path_current_run)
+        for train_idx in range(9):
+            for site in list_sites:
+                if test : res = read_pkl(path_current_run + f"/n_{train_idx}/Test_{site}_densenet121_vbm_bipolar_epoch199.pkl")
+                if train : res = read_pkl(path_current_run + f"/n_{train_idx}/Train_densenet121_vbm_bipolar_epoch_199_site_{site}.pkl")
+                y_pred = np.array(res["y_pred"])
+                y_true = np.array(res["y_true"])
+                final_results[train_idx][site]["preds"].append(y_pred)
+                final_results[train_idx][site]["ytrue"].append(y_true)
 
-            if test : data = read_pkl(path+filename)
-            if train : data = read_pkl(path+filename) 
-            metric_ = data["metrics"][metric+" on test set"]
+    # get mean predictions
+    for train_idx, site_dict in final_results.items():
+        for site, info in site_dict.items(): # loop through s:{"preds": [], "ytrue": []}
+            preds = np.stack(info["preds"], axis=0)  # shape: (runs=10, n_samples)
+            y_true = info["ytrue"][0] # y_true is the same across runs, so take the first one
 
-            ypred = data["y_pred"]
-            ytrue = data["y_true"]
+            # iterate over all combinations of 5 out of 10
+            assert preds.shape[0]==10,"there should be 10 runs available"
+            for idx_comb, comb in enumerate(itertools.combinations(range(10), 5)):
+                mean_pred = preds[list(comb)].mean(axis=0)
+                roc_auc = roc_auc_score(y_true, mean_pred) # get ROC-AUC for 5DE TL 
+                # convert probabilities to labels
+                # NB: y_pred are the DenseNet outputs before the sigmoid (logits, see 10), so this 0.5 threshold
+                # corresponds to a probability of sigmoid(0.5) = 0.62; the ROC-AUC does not depend on the threshold
+                y_pred_labels = (mean_pred >= 0.5).astype(int)
+                bal_acc = balanced_accuracy_score(y_true, y_pred_labels) # get Balanced-Accuracy for 5DE TL 
 
-            # auc for one site, one model :
-            # if verbose : print(site ,' roc auc : ',metric_)
-            meanauc.append(metric_)
+                final_results_all_combinations[train_idx][site][idx_comb] = {
+                    "mean_ypred": mean_pred, 
+                    "ytrue": y_true, 
+                    "roc_auc": roc_auc,
+                    "balanced_acc": bal_acc
+                    }
 
-            all_ypred_by_densenet["y_pred"].append(np.array(ypred))
-            all_ypred_by_densenet["y_true"].append(np.array(ytrue))
-            all_ypred_by_densenet["site"].append(site)
-            all_ypred_by_densenet["densenet_nb"].append(nb)
-            all_ypred_by_densenet[metric].append(metric_)
-
-    # print(all_ypred_by_densenet)
-    dataframe_all_results = pd.DataFrame(all_ypred_by_densenet)
-    if verbose : print(dataframe_all_results)
-
-    
-    # mean over sites
-    mean_metric_by_site = dataframe_all_results.groupby(['site'])[metric].mean()
-    mean_metric_by_site = mean_metric_by_site.reset_index()
-
-    # mean over models
-    mean_metric_by_densenet = dataframe_all_results.groupby(['densenet_nb'])[metric].mean()
-    mean_metric_by_densenet = mean_metric_by_densenet.reset_index()
-
-    if verbose : 
-        print(mean_metric_by_densenet)
-        print("before DE: mean over all models and sites respectively : ",round(100*np.mean(list(mean_metric_by_densenet[metric])),2),\
-                       " = ",round(100*np.mean(list(mean_metric_by_site[metric])),2))
-        print("before DE: std over all models and sites respectively: ",round(100*np.std(list(mean_metric_by_densenet[metric])),2),\
-                       " != ",round(100*np.std(list(mean_metric_by_site[metric])),2))
-    
-    all_equal = True
-    # # Group by "site" and iterate over each group
-    for site, group in dataframe_all_results.groupby('site'):
-        # Extract the "y_true" values for current site
-        y_true_values = group['y_true'].values
-        
-        # Check if all arrays in the current site are equal
-        if not all((x == y_true_values[0]).all() for x in y_true_values):
-            all_equal = False
-            break
-    assert all_equal, "The true y labels are not all the same for each site"
-
-    # compute mean y_pred for each site
-    mean_ypred_by_site = dataframe_all_results.groupby(['site'])['y_pred'].mean()
-    if verbose : print(mean_ypred_by_site)
-
-    # get y_true array for each site
-    y_true_for_each_site = dataframe_all_results.groupby('site')['y_true'].first()
-    # if verbose : print(y_true_for_each_site)
-
-    # Initialize a dictionary to store the ROC AUC (or balanced accuracy) values for each site
-    metric_values = {}
-
-    for index in y_true_for_each_site.index:
-        if metric == "roc_auc": metric_ = roc_auc_score(y_true_for_each_site[index], mean_ypred_by_site[index])
-        else : 
-            ypred_acc = (mean_ypred_by_site[index] > 0)
-            metric_ = balanced_accuracy_score(y_true_for_each_site[index], ypred_acc)
-        metric_values[index] = metric_
-
-    metric_series = pd.Series(metric_values)
-
-    if verbose : 
-        print(round(metric_series,3))
-        if metric == "roc_auc": print("ensemble mean ROC-AUC over models :",round(100*np.mean(metric_series),2))
-        else: print("ensemble mean Balanced Accuracy over models :",round(100*np.mean(metric_series),2))
-
-    return mean_ypred_by_site.to_dict(),  y_true_for_each_site.to_dict()
+    # convert to dataframe
+    rows = []
+    for train_idx, site_dict in final_results_all_combinations.items():
+        for site, combos in site_dict.items():
+            for comb_idx, comb_info in combos.items():
+                rows.append({
+                    "train_idx": train_idx,
+                    "site": site,
+                    "comb_idx": comb_idx,
+                    "roc_auc": comb_info["roc_auc"],
+                    "balanced_acc": comb_info["balanced_acc"],
+                    "mean_ypred": comb_info["mean_ypred"],
+                })
 
 
-def print_deep_ensemble_results(model_="densenet", transfer_=False):
+    df_summary = pd.DataFrame(rows)
+    if verbose: print(df_summary)
+    df_roc_means = df_summary.groupby("train_idx")["roc_auc"].mean().reset_index()
+    if verbose: print(df_roc_means)
     """
-        Aim : Returns the mean ROC-AUC, mean Balanced Accuracy, and standard deviations between 
-                LOSO-CV sites and 5-DE models (there are 252 5-DE models in this case).
-        model_ : (str), "densenet" or "alexnet", type of model 
-        transfer_ : (bool) if True, get the results of TL models, otherwise get the results for RIDL models 
+    mean roc auc over all combinations and sites for each train set size index 
+    (0 is smallest train set size, 8 is maximum train set size for N763 (~ 700 subjects for training))
+
+    prints something like (for roc_auc test set) : 
+        train_idx   roc_auc
+    0          0  0.665103
+    1          1  0.674698
+    2          2  0.687456
+        ...
+    8          8  0.733329
+
     """
-    print("transfer : ",transfer_)
-    assert model_ in ["densenet","alexnet"]
-    assert not(transfer_ and model_=="alexnet"), "alexnet not trained in TL setting"
-    str_tl= "TL" if transfer_ else "RIDL"
 
-    data = read_pkl(RESULTSFOLDER+""+str_tl+"/5DE_"+str_tl+"_all_combinations_ypred_"+model_+"_test.pkl")
-    print(data)
-    quit()
-    df = pd.DataFrame.from_dict(data, orient='index')
-    _, dict_ytrue = get_mean([1,2,3,4,5], transfer=transfer_, metric = "roc_auc", verbose=False, test = True, train=False, model =model_)
-
-    def compute_roc_auc(row):
-        return {col: roc_auc_score(dict_ytrue[col], row[col]) for col in df.columns}
-    
-    def compute_balanced_accuracy(row):
-        return {col: balanced_accuracy_score(dict_ytrue[col], (row[col]>0)) for col in df.columns}
-
-    # Apply function to each row and convert to DataFrame
-    roc_auc_df = df.apply(compute_roc_auc, axis=1).apply(pd.Series)
-    print(roc_auc_df)
-
-    print(round(100*np.mean(roc_auc_df.mean(axis=0)),2),"% ROC AUC , +/- ", \
-          round(100*np.std(roc_auc_df.mean(axis=0)),2), "%") # mean and std btw models (axis = 0)
-    print(round(100*np.mean(roc_auc_df.mean(axis=1)),2),"% ROC AUC , +/-  ", \
-          round(100*np.std(roc_auc_df.mean(axis=1)),2), "%") # mean and std btw sites (axis = 1)
-    
-    balanced_accuracy_df = df.apply(compute_balanced_accuracy, axis=1).apply(pd.Series)
-    print(round(100*np.mean(balanced_accuracy_df.mean(axis=0)),2)," % balanced accuracy , +/-  ",\
-           round(100*np.std(balanced_accuracy_df.mean(axis=0)),2),"%") # mean and std btw models (axis = 0)
-    print(round(100*np.mean(balanced_accuracy_df.mean(axis=1)),2)," % balanced accuracy , +/- ", \
-          round(100*np.std(balanced_accuracy_df.mean(axis=1)),2),"%") # mean and std btw sites (axis = 1)
+    # save dataframe is save is True
+    split="train" if train else "test"
+    if save: save_pkl(df_summary, RESULTS_DIR_COMBINED_MODEL+f"{split}_{mode}_VBM_763.pkl")
+    return df_summary, df_roc_means
 
 
-def save_dict_5DE_all_combinations(model_="densenet", transfer_=False, test_=True, train_=False):
-    """
-        Aim : save dictionary with scores for all 252 5-DE combinations
-        model_ : (str), "densenet" or "alexnet", type of model 
-        transfer_ : (bool) if True, get the results of TL models, otherwise get the results for RIDL models 
-    """
-    assert not(transfer_ and model_=="alexnet"), "alexnet not trained in TL setting"
-    assert not (train_ and test_), "train or test split must be chosen"
-    dict_all_combinations_DE = {}
-    numbers = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10] 
-    combinations_of_five = list(combinations(numbers, 5))  
-    nb_combination = 0
-    for combination in combinations_of_five :
-        list_models_voxel_wise = list(combination)
-        nb_combination+=1
-        dict_mean_ypred, dict_ytrue = get_mean(list_models_voxel_wise, transfer=transfer_, metric = "roc_auc", verbose=False, test = test_, train = train_, model =model_)
-        dict_all_combinations_DE[nb_combination]=dict_mean_ypred
-    print(f"Total number of combinations: {len(combinations_of_five)}")
-    str_tl = "TL" if transfer_ else "RIDL"
-    str_tr_te = "_test" if test_ else "_train"
-    save_pkl(dict_all_combinations_DE, RESULTSFOLDER+str_tl+"/5DE_"+str_tl+"_all_combinations_ypred_"+model_+str_tr_te+".pkl")
-   
 def main():
-    # print alexnet RIDL without 5-DE results over all 10 trained models :
-    # get_mean([1,2,3,4,5,6,7,8,9,10], transfer=False, metric = "roc_auc", verbose=True, test = True, train=False, model ="alexnet")
-    # save_dict_5DE_all_combinations(model_="alexnet") # save the 252 combinations making up 5-DE RIDL models with alexnet 
-
-    print_deep_ensemble_results(model_="densenet", transfer_=True) # print alexnet 5-DE RIDL results
-    # save_dict_5DE_all_combinations(model_="densenet", transfer_=True, test_=False, train_=True)
-
-    # to get the overall mean metrics over the 10 RIDL and 10 TL models
-    # get_mean([1,2,3,4,5,6,7,8,9,10], transfer=True, metric = "roc_auc", verbose=True, test = True, train=False, model ="densenet")
-
-    # to save the dictionaries with all classification scores for all test set subjects for all 252 combinations for RIDL and TL models
-    # save_dict_5DE_all_combinations(True)
-    # save_dict_5DE_all_combinations(False)
+    for mode in ["TL", "RIDL"]:
+        get_5DE_VBM_voxelwise_763(train=False, test=True, verbose=True, save=True, mode=mode)
+        get_5DE_VBM_voxelwise_763(train=True, test=False, verbose=True, save=True, mode=mode)
 
 if __name__ == "__main__":
     main()
-

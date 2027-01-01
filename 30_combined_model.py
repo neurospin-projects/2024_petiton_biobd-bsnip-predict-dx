@@ -1,19 +1,28 @@
+"""
+Combiner model: L2-regularized logistic regression (C=0.01, balanced class weights) trained on the classification
+scores of the base classifiers (VBM ROI SVM-RBF, SBM ROI EN, VBM voxel-wise 5-DE TL DenseNet, SBM vertex-wise L2LR),
+for each LOSO-CV test site, each training set size, and each of the 252 5-DE combinations of the VBM voxel-wise models.
+Also: combiners on subsets of the base classifiers, one-sample t-tests of the combiner vs each base classifier
+across test sites, Cohen's kappa between the base classifiers' predicted labels, and the SBM vertex-wise 5-DE scores
+(get_5DE_SBM_vertexwise_763, only needed for combiners using SBM vertex-wise DL, not in the paper).
+
+Paper:     Fig. 1 C, Tables S11, S13, S15 (combiner and synergy analyses)
+Inputs:    base classifiers' scores, read with classification_scores_for_combined_model_fetchers.py (from 02, 07, 11, 21)
+Outputs:   reports/combined_model/dict_results_combined_model_N763_<name>.pkl, dict_metrics_combined_model_N763_<name>.pkl,
+           XtrainXtest_and_coefs_combination_model_<site>_<features>.pkl, <train or test>_<TL or RIDL>_5DE_SBM_763.pkl
+Run after: 02_classif_rois.py, 07_classif_VertexWiseSBM_ML.py, 11_deep_ensemble_VBM.py, 21_results_and_deep_ensemble_SBM.py
+"""
+
 import numpy as np, pandas as pd
-from utils import read_pkl, get_predict_sites_list, get_scores_pipeline, save_pkl, learning_auc
+from utils import read_pkl, get_predict_sites_list, get_scores_pipeline, save_pkl
 
 # for linear model (= scikit learn imports)
-from sklearn.model_selection import GridSearchCV
 import sklearn.linear_model as lm
 from sklearn.preprocessing import StandardScaler
 from sklearn.pipeline import make_pipeline
 from sklearn.metrics import roc_auc_score, balanced_accuracy_score
 from tqdm import tqdm
 
-# plot
-import matplotlib.pyplot as plt
-import seaborn as sns
-import matplotlib.lines as mlines
-# from learning_curves_VBM_vs_SBM import plot_learning_curves
 from sklearn.metrics import cohen_kappa_score
 
 from scipy.stats import ttest_1samp
@@ -25,73 +34,9 @@ from classification_scores_for_combined_model_fetchers import get_sbm_roi_scores
 # inputs
 ROOT="/neurospin/signatures/2024_petiton_biobd-bsnip-predict-dx/"
 DATA_DIR = ROOT+"data/processed/"
-LEARNING_CRV_TL_DIR = ROOT+"models/TL/TL_learningcurve/"
-SPLITS_DICT_N763_PARTICIPANT_IDS_VBM_VOXELWISE = DATA_DIR+"participant_ids_tr_te_all_lrncurv_splits_DL_N763.pkl"
-SPLITS_DICT_N763_PARTICIPANT_IDS_SBM_VERTEXWISE = DATA_DIR+"participant_ids_test_all_trainset_sizes_N763_SBM_vertexwise.pkl"
 
-# ouputs
+# outputs
 RESULTS_DIR_COMBINED_MODEL=ROOT+"reports/combined_model/"
-RESULTS_DICT = RESULTS_DIR_COMBINED_MODEL+"summary_dict_results.pkl"
-PLOTS_FOLDER=ROOT+"images/"
-
-def bar_plot_by_sites_combiner_model(metric="roc_auc"):
-    """
-    plots a bar plot with ROC-AUCs (alternatively balanced accuracy) at max train set size (N approx. = 700) 
-    for combiner model and all its base classifiers
-
-    params
-    ----------
-    metric : str, "roc_auc" or "bacc"
-    """
-    assert metric in ["roc_auc", "bacc"]
-    idx = 0 if metric == "roc_auc" else 1
-
-    # metrics_dict format: metrics_dict[n][site][classifier]    .pkl
-
-    metrics_dict = read_pkl(RESULTS_DIR_COMBINED_MODEL+"dict_metrics_combined_model_N763_learning_curves_combined_model_L2LR_vertexwise.pkl")  
-
-    n=8 # index of training set size (8 is max)
-    sites = metrics_dict[n].keys()
-    data = []
-
-    for site in sites:
-        d = metrics_dict[n][site]
-        combined = d["mean_combined_model"][idx]
-        roi_sbm = d["ROI_SBM"][idx]
-        roi_vbm = d["ROI_VBM"][idx]
-        vertexwise_sbm = d["SBM_vertexwise"][idx]
-        voxelwise_vbm = d["mean_voxelwise_VBM"][idx]
-        data.append({
-            "Site": site,
-            "Combiner model": combined,
-            "ROI SBM": roi_sbm,
-            "ROI VBM": roi_vbm,
-            "SBM vertex-wise": vertexwise_sbm,
-            "VBM voxel-wise": voxelwise_vbm
-        })
-
-    df = pd.DataFrame(data)
-    # reshape data into long format for seaborn barplots
-    df_melted = df.melt(id_vars="Site", var_name="Feature type", value_name="ROC-AUC")
-
-    sns.set_theme(style="whitegrid")
-
-    # choosing 5 distinct colors from seaborn’s palette
-    palette = sns.color_palette("colorblind", 5)
-
-    plt.figure(figsize=(12, 6))
-    ax = sns.barplot(data=df_melted, x="Site", y="ROC-AUC", hue="Feature type", palette=palette)
-
-    plt.xticks(rotation=75)
-    plt.title("Combiner model vs. its base classifiers for each LOSO-CV test site", fontsize=20)
-    plt.ylabel("ROC-AUC", fontsize=16)
-    plt.xlabel("site", fontsize=16)
-    plt.legend(fontsize=14)
-    plt.tight_layout()
-    plt.show()
-
-        
-
 
 def compare_combined_vs_others(metric="roc_auc"):
     """
@@ -117,7 +62,6 @@ def compare_combined_vs_others(metric="roc_auc"):
     # metrics_dict format: metrics_dict[n][site][classifier]    .pkl
 
     metrics_dict = read_pkl(RESULTS_DIR_COMBINED_MODEL+"dict_metrics_combined_model_N763_learning_curves_combined_model_L2LR_vertexwise.pkl")  
-    # metrics_dict = read_pkl(RESULTS_DIR_COMBINED_MODEL+"dict_metrics_combined_model_N763_learning_curves_combined_model_onlyROI.pkl")
     classifiers = list(metrics_dict[0]["Baltimore"].keys())
     comparisons = [c for c in classifiers if "std" not in c and "comb" not in c] # ['ROI_SBM', 'ROI_VBM', 'SBM_vertexwise' 'mean_voxelwise_VBM']
     results = {comp:{n:{} for n in range(9)} for comp in comparisons}
@@ -155,18 +99,6 @@ def compare_combined_vs_others(metric="roc_auc"):
         for n, stats in vals.items():
             print(f"  Size {n}: t = {stats['t_stat']:.3f}, p = {stats['p_val']:.8f}")
 
-    # print("\ntest significance of difference btw VBM ROI and VBM voxelwise performances:")
-    # for n in range(9):
-    #     diffs = []
-    #     mean_metric_oneclassif = []
-    #     for site in sites:
-    #         d = metrics_dict[n][site]
-    #         roi_VBM = d['ROI_VBM'][idx]
-    #         mean_voxelwise_VBM = d['mean_voxelwise_VBM'][idx]
-    #         diffs.append(mean_voxelwise_VBM - roi_VBM) # does DL/voxel have higher ROC AUC than ROI + SVM RBF? (for VBM in both cases)
-    #     t_stat, p_val = ttest_1samp(diffs, 0)
-    #     print(f"differences voxel-wise VBM - ROI VBM for train size index {n}: p-val : {p_val:.3f}, t-stat {t_stat:.3f}")
-    
     """
     size 0 is the smallest training set size, size 8 is the maximum training set size
     === Combined vs others (roc_auc) ===
@@ -350,21 +282,10 @@ def classif_one_site(results_dict, metrics_all_classifiers, site, train_set_size
 
 
     if all_features: 
-        # print("sbm_score_tr",np.shape(sbm_score_tr),"vbm_score_tr",np.shape(vbm_score_tr) )
-        # print("ypred_voxelwise_vbm_tr",np.shape(ypred_voxelwise_vbm_tr),"ypred_vertexwise_sbm_tr",np.shape(ypred_vertexwise_sbm_tr))
-
-        # print("sbm_score_te",np.shape(sbm_score_te),"vbm_score_te",np.shape(vbm_score_te) )
-        # print("ypred_voxelwise_vbm_te",np.shape(ypred_voxelwise_vbm_te),"ypred_vertexwise_sbm_te",np.shape(ypred_vertexwise_sbm_te))
-
         X_train = np.column_stack((sbm_score_tr, vbm_score_tr, ypred_voxelwise_vbm_tr, ypred_vertexwise_sbm_tr)) 
         X_test = np.column_stack((sbm_score_te, vbm_score_te, ypred_voxelwise_vbm_te, ypred_vertexwise_sbm_te)) 
         str_file_reg_info="all_features"
 
-    # print("X_train and ytrain shapes : ", X_train.shape, "  ",y_train.shape) 
-    # print("X_test and ytest shapes : ",X_test.shape, "  ", y_test.shape) 
-
-    # param_grid = {'C': [0.01, 0.1, 1., 10.], 'penalty': ['l2'],'class_weight':['balanced']}
-    # classifier = GridSearchCV(estimator=lm.LogisticRegression(fit_intercept=False), param_grid=param_grid, cv=3)
     classifier = lm.LogisticRegression(C=0.01, class_weight='balanced', fit_intercept=False)
 
     # Pipeline
@@ -381,9 +302,6 @@ def classif_one_site(results_dict, metrics_all_classifiers, site, train_set_size
 
     y_pred = pipe.predict(X_test)
 
-    # best_params = pipe.best_params_
-    # print("Best Parameters:", best_params)
-
     # get classification scores for current classifier
     score_test = get_scores_pipeline(pipe, X_test)
     score_train = get_scores_pipeline(pipe, X_train)
@@ -391,32 +309,37 @@ def classif_one_site(results_dict, metrics_all_classifiers, site, train_set_size
     roc_auc = roc_auc_score(y_test, score_test)
     bacc = balanced_accuracy_score(y_test, y_pred)
 
-    # print("roc auc for site ",site, ": ",roc_auc)
-
     results_dict[site] = {"roc_auc": roc_auc, "balanced-accuracy":bacc,"score test": score_test,"score train": score_train, \
-                                "participant_ids_tr": ids_te, "participant_ids_te":ids_tr, "y_train": y_train, "y_test":y_test}
+                                "participant_ids_tr": ids_tr, "participant_ids_te":ids_te, "y_train": y_train, "y_test":y_test}
 
     if combination_nb: results_dict[site]["combination_nb"]=combination_nb
 
     return roc_auc, bacc
 
 def run_combined_model(onlyROI=False, only_voxel_vertex_wise=False, onlyVBM=False, onlySBM=False,only_VBM_voxel_SBM_ROI=False, \
-                           all_features=False, three_features=False, vertexwise_model="ML", save=False, model_svm_vertexwise_ML="L2LR"):
+                           all_features=False, three_features=False, vertexwise_model="ML", save=False, model_svm_vertexwise_ML="L2LR",
+                           train_set_size_indices=range(9)):
     """
-    runs the combined model using scores of classifiers trained and tested with the ypred_voxelwise_sbm_te features : VBM ROI, VBM voxelwise, SBM ROI
-    the corresponding classifiers are an support vector machine with RBF kernel, a 5-DE TL densenet121, and en elastic net, respectively.
-    include_voxelwise_vbm (bool) : whether to include voxelwise VBM classifier (5-DE TL model) in the combined model
-    N763 (bool) : whether to use classifiers trained on N763 dataset (no data impuation for SBM), or use the whole 861 subjects' data but therefore using 
-                    data imputation for SBM ROI (elastic net model), since not all subjects had SBM preprocessing available.
+    runs the combined model (L2-regularized logistic regression) on the classification scores of the base classifiers:
+    VBM ROI (SVM-RBF), SBM ROI (EN), VBM voxel-wise (5-DE TL DenseNet, for each of the 252 combinations)
+    and SBM vertex-wise (L2LR, or 5-DE DL if vertexwise_model="DL"). Choose one set of base classifiers:
+    all_features (bool) : all 4 base classifiers
+    three_features (bool) : SBM ROI, VBM ROI, VBM voxel-wise
+    onlyROI (bool) : SBM ROI, VBM ROI
+    onlyVBM (bool) : VBM voxel-wise, VBM ROI
+    onlySBM (bool) : SBM vertex-wise, SBM ROI
+    only_voxel_vertex_wise (bool) : VBM voxel-wise, SBM vertex-wise
+    only_VBM_voxel_SBM_ROI (bool) : VBM voxel-wise, SBM ROI
+    vertexwise_model (str) : "ML" (standard classifier, model_svm_vertexwise_ML = "L2LR" or "svm") or "DL" (5-DE) for SBM vertex-wise
+    train_set_size_indices : training set size indices to run (0 = about 75 participants, ..., 8 = about 700 participants)
     save (bool) : if True, save the classification results of the combined model
-    onlydeep (bool) : use only DL produces scores in the combined model (scores from VBM voxelwise and SBM wholebrain)
     """
     sites = get_predict_sites_list()
     metrics_all_classifiers = {tr_idx:{site: {} for site in sites} for tr_idx in range(9)}
     assert vertexwise_model in ["DL","ML"]
     assert model_svm_vertexwise_ML in [None, "svm", "L2LR"]
 
-    for n in [8]:# in range(9):
+    for n in train_set_size_indices:
         print("training set size index ",n)
         results_dict = {}
         roc_auc_current_train_set_idx, bacc_current_train_set_idx = [], []
@@ -489,16 +412,13 @@ def run_combined_model(onlyROI=False, only_voxel_vertex_wise=False, onlyVBM=Fals
     filename= f"learning_curves_{filename}"
     print("filename ",filename)
 
-    # plot_learning_curves(filename, scores= metrics_all_classifiers, metric="roc_auc")
-    # plot_learning_curves(filename, scores= metrics_all_classifiers, metric="bacc")
-
     if save: 
         save_pkl(results_dict, RESULTS_DIR_COMBINED_MODEL+f"dict_results_combined_model_N763_{filename}.pkl")
         save_pkl(metrics_all_classifiers, RESULTS_DIR_COMBINED_MODEL+f"dict_metrics_combined_model_N763_{filename}.pkl")
 
 
 def get_5DE_SBM_vertexwise_763(train=False, test=True, verbose=False, save=False, mode="TL"):
-    assert train or test and not (train and test),"train or test has to be True, but both cannot be True"
+    assert (train or test) and not (train and test),"train or test has to be True, but both cannot be True"
     assert mode in ["TL","RIDL"]
 
     list_sites=get_predict_sites_list()
@@ -547,38 +467,31 @@ def get_5DE_SBM_vertexwise_763(train=False, test=True, verbose=False, save=False
     if save: save_pkl(df_summary, RESULTS_DIR_COMBINED_MODEL+f"{split}_{mode}_5DE_SBM_763.pkl")
 
 
-# add Cohen's kappa computation here between SBM and VBM test sets predicted labels (VBM from this script, SBM without imputation)
 def main():
-    # plot_learning_curves(filename="learning_curves_combined_model_L2LR_vertexwise")
-    # plot_learning_curves(metric="roc_auc")
-    # quit()
-    # bar_plot_by_sites_combiner_model()
-    # compare_combined_vs_others("bacc")
-    # quit()
-    # # cohens_kappa()
-    # run_combined_model(vertexwise_model="ML", three_features=True, model_svm_vertexwise_ML="L2LR", save=True)
+    # main combiner model: all 4 base classifiers, SBM vertex-wise L2LR (Table S11, Fig. 1 C)
+    run_combined_model(vertexwise_model="ML", all_features=True, model_svm_vertexwise_ML="L2LR", save=True)
+
+    # combiners on subsets of the base classifiers (Table S15)
+    run_combined_model(onlyROI=True, save=True)
+    run_combined_model(onlyVBM=True, save=True)
+    run_combined_model(onlySBM=True, save=True)
+    run_combined_model(only_voxel_vertex_wise=True, save=True)
     run_combined_model(only_VBM_voxel_SBM_ROI=True, save=True)
-    quit()
+    run_combined_model(vertexwise_model="ML", three_features=True, model_svm_vertexwise_ML="L2LR", save=True)
 
-    # run_combined_model(vertexwise_model="ML", all_features=True, model_svm_vertexwise_ML="L2LR", save=True)
-    # run_combined_model(onlyVBM=True, save=True )
-    # run_combined_model(onlyROI=True, save=True)
-    # quit()
+    # combiner vs each base classifier (one-sample t-tests across test sites)
+    compare_combined_vs_others("roc_auc")
+    compare_combined_vs_others("bacc")
 
-    # run_combined_model(onlySBM=True, save=True )
-    # run_combined_model(only_voxel_vertex_wise=True, save=True )
-    # quit()
+    # agreement between the base classifiers' predicted labels (Table S13)
+    cohens_kappa()
 
-    quit()
-    quit()
+    compute_SBM_vertexwise_5DE = False # set to True to build the SBM vertex-wise 5-DE scores (for vertexwise_model="DL", not in the paper)
+    if compute_SBM_vertexwise_5DE:
+        for mode in ["TL", "RIDL"]:
+            get_5DE_SBM_vertexwise_763(train=False, test=True, verbose=True, save=True, mode=mode)
+            get_5DE_SBM_vertexwise_763(train=True, test=False, verbose=True, save=True, mode=mode)
 
-
-    get_5DE_SBM_vertexwise_763(train=False, test=True, verbose=True, save=True, mode="RIDL")
-    get_5DE_SBM_vertexwise_763(train=True, test=False, verbose=True, save=True, mode="RIDL")
-    
-
-
-    
 if __name__ == "__main__":
     main()
 

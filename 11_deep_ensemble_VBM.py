@@ -29,7 +29,7 @@ def get_5DE_VBM_voxelwise_763(train=False, test=True, verbose=False, save=False,
     saves pandas dataframe with keys train_idx (0 to 8), site, comb_idx, roc_auc, and mean_ypred
     additionnaly returns the mean ROC-AUC values across all sites and combinations for each train set size
     """
-    assert train or test and not (train and test),"train or test has to be True, but both cannot be True"
+    assert (train or test) and not (train and test),"train or test has to be True, but both cannot be True"
     assert mode in ["TL","RIDL"]
     
     list_sites=get_predict_sites_list()
@@ -60,8 +60,6 @@ def get_5DE_VBM_voxelwise_763(train=False, test=True, verbose=False, save=False,
                 mean_pred = preds[list(comb)].mean(axis=0)
                 roc_auc = roc_auc_score(y_true, mean_pred) # get ROC-AUC for 5DE TL 
                 # convert probabilities to labels
-                # NB: y_pred are the DenseNet outputs before the sigmoid (logits, see 10), so this 0.5 threshold
-                # corresponds to a probability of sigmoid(0.5) = 0.62; the ROC-AUC does not depend on the threshold
                 y_pred_labels = (mean_pred >= 0.5).astype(int)
                 bal_acc = balanced_accuracy_score(y_true, y_pred_labels) # get Balanced-Accuracy for 5DE TL 
 
